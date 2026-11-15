@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type { RpcSession } from "@t3tools/client-runtime/state/session";
 import {
   createComposerPublisher,
   createComposerStorageAtoms,
@@ -30,10 +30,13 @@ const useSharingStatus = create<{ errors: Readonly<Record<string, string | null>
   errors: {},
 }));
 const reportTargetsAtom = Atom.make((get) => {
-  const targets = new Map<EnvironmentId, PreparedConnection>();
+  const targets = new Map<EnvironmentId, RpcSession>();
   for (const environmentId of get(environmentPresentations.serverConfigsAtom).keys()) {
     if (!get(composerStorage.publish.permissionAtom(environmentId))) continue;
-    const connection = get(environmentSession.preparedConnectionValueAtom(environmentId));
+    const connection = AsyncResult.getOrElse(
+      get(environmentSession.transportSessionAtom(environmentId)),
+      () => Option.none<RpcSession>(),
+    );
     if (Option.isSome(connection)) targets.set(environmentId, connection.value);
   }
   return targets;
@@ -138,10 +141,7 @@ export function startComposerSharing(): () => void {
   const clientName = window.desktopBridge
     ? `${os} desktop`
     : `${os} · ${/Firefox/.test(navigator.userAgent) ? "Firefox" : /Edg\//.test(navigator.userAgent) ? "Edge" : /Chrome/.test(navigator.userAgent) ? "Chrome" : "Safari"}`;
-  const makeReporter = (
-    connection: PreparedConnection | undefined,
-    environmentId: EnvironmentId,
-  ) => ({
+  const makeReporter = (connection: RpcSession | undefined, environmentId: EnvironmentId) => ({
     connection,
     publisher: makePublisher(environmentId),
     changes: createComposerDraftChanges(),
