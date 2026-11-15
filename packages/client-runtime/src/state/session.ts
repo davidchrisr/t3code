@@ -19,6 +19,8 @@ import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import { executeAuthenticatedEnvironmentHttpRequest } from "./environmentHttpAuth.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
 
+export type { RpcSession } from "../rpc/session.ts";
+
 /** @public Required to name the error in consumers' inferred session results. */
 export class SessionHttpClientUnavailable extends Schema.TaggedError<SessionHttpClientUnavailable>()(
   "SessionHttpClientUnavailable",
@@ -222,6 +224,7 @@ function makeEnvironmentSessionAtoms<R, E>(
     initialConfigValueAtom,
     preparedConnectionAtom,
     preparedConnectionValueAtom,
+    transportSessionAtom,
     sessionStateAtom,
     sessionStateValueAtom,
   };
