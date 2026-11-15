@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { describe, expect, it } from "@effect/vitest";
+import ts from "typescript-legacy";
 
 const wrapper = NodeURL.fileURLToPath(
   new URL("./sandboxed-desktop-build.sh", import.meta.url),
@@ -57,6 +58,108 @@ esac
 }
 
 describe("sandboxed desktop build paths", () => {
+  it("lists only desktop build inputs without allocating a build", () => {
+    const result = NodeChildProcess.spawnSync(
+      "bash",
+      [wrapper, "--worktree", repository, "--print-source-files"],
+      { encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const files = result.stdout.split("\0").filter(Boolean);
+    const selected = new Set(files);
+    for (const file of [
+      "apps/desktop/package.json",
+      "apps/server/package.json",
+      "apps/web/package.json",
+      "infra/task-cache/src/remoteCache.ts",
+      "scripts/build-desktop-artifact.ts",
+      "scripts/lib/third-party-licenses.ts",
+      "native/resource-monitor/Cargo.toml",
+      "native/libghostty-vt/LICENSE",
+      "pnpm-lock.yaml",
+      "patches/node-pty@1.2.0-beta.15.patch",
+      ".pnpmfile.cjs",
+      "third-party-licenses.config.json",
+    ]) {
+      expect(files).toContain(file);
+    }
+    expect(
+      files.filter((file) =>
+        /^(?:apps\/(?:mobile|marketing)|docs|evals|\.github|\.local|\.repos)\//.test(file),
+      ),
+    ).toEqual([]);
+    expect(files).not.toContain("scripts/dev-runner.ts");
+    expect(files).not.toContain("infra/relay/package.json");
+
+    const pending = [
+      "vite.config.ts",
+      "apps/desktop/vite.config.ts",
+      "apps/server/vite.config.ts",
+      "apps/web/vite.config.ts",
+      "scripts/build-desktop-artifact.ts",
+      "apps/server/scripts/cli.ts",
+      "apps/desktop/src/compileCache.ts",
+      "apps/desktop/src/serverCompileCache.ts",
+    ];
+    const visited = new Set<string>();
+    while (pending.length > 0) {
+      const file = pending.pop()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      expect(selected.has(file), file).toBe(true);
+      const source = ts.createSourceFile(
+        file,
+        NodeFS.readFileSync(NodePath.join(repository, file), "utf8"),
+        ts.ScriptTarget.Latest,
+      );
+      const visit = (node: ts.Node): void => {
+        const specifier =
+          ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
+            ? node.moduleSpecifier
+            : undefined;
+        if (specifier && ts.isStringLiteralLike(specifier) && specifier.text.startsWith(".")) {
+          const target = NodePath.resolve(repository, NodePath.dirname(file), specifier.text);
+          const resolved = [
+            target,
+            `${target}.ts`,
+            `${target}.tsx`,
+            `${target}.json`,
+            NodePath.join(target, "index.ts"),
+          ].find(
+            (candidate) => NodeFS.existsSync(candidate) && NodeFS.statSync(candidate).isFile(),
+          );
+          expect(resolved, `${file}: ${specifier.text}`).toBeDefined();
+          const relative = NodePath.relative(repository, resolved!);
+          expect(selected.has(relative), `${file}: ${relative}`).toBe(true);
+          if (/\.[cm]?[jt]sx?$/.test(relative)) pending.push(relative);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    }
+
+    const manifests = new Map<string, Record<string, unknown>>();
+    for (const file of files.filter((file) =>
+      /^(?:(?:apps|packages)\/[^/]+\/|scripts\/|oxlint-plugin-t3code\/)?package\.json$/.test(file),
+    )) {
+      const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(repository, file), "utf8"));
+      manifests.set(manifest.name, manifest);
+    }
+    for (const manifest of manifests.values()) {
+      for (const section of [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+      ]) {
+        const dependencies = manifest[section] as Record<string, string> | undefined;
+        for (const [name, version] of Object.entries(dependencies ?? {})) {
+          if (version.startsWith("workspace:")) expect(manifests.has(name), name).toBe(true);
+        }
+      }
+    }
+  });
+
   it("shares tools and cache while selecting private roots from the source checkout", () => {
     const { primary, worktree, run } = fixture();
     const original = run("--worktree", primary, "--print-paths");
@@ -103,6 +206,10 @@ describe("sandboxed desktop build paths", () => {
     ["--worktree", ".", "--worktree", "."],
     ["--print-paths", "--check"],
     ["--print-paths", "--", "node"],
+    ["--print-source-files", "--print-source-files"],
+    ["--print-source-files", "--print-paths"],
+    ["--print-source-files", "--check"],
+    ["--print-source-files", "--", "node"],
     ["--allow-downloads", "--allow-downloads"],
   ])(
     "rejects invalid arguments without allocating build directories: %j",

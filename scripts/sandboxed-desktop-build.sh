@@ -4,12 +4,13 @@ umask 077
 
 usage() {
   cat <<'EOF'
-Usage: scripts/sandboxed-desktop-build.sh [--worktree PATH] [--arch arm64|x64|universal] [--check | --print-paths] [--allow-downloads] [-- COMMAND ...]
+Usage: scripts/sandboxed-desktop-build.sh [--worktree PATH] [--arch arm64|x64|universal] [--check | --print-paths | --print-source-files] [--allow-downloads] [-- COMMAND ...]
 
 Build a local macOS .app using an isolated source copy and sandboxed host tools.
 --check verifies the isolation boundary without installing dependencies or building.
 --worktree selects the source checkout; the default is this script's checkout.
 --print-paths reports source, shared cache, and private output paths without building.
+--print-source-files prints the NUL-delimited source manifest without allocating build files.
 --allow-downloads enables network access after approval for the missing artifacts.
 COMMAND runs after a frozen desktop dependency install, in place of the artifact build.
 Build state and logs are retained under .local/scratch/macos-build/.
@@ -47,8 +48,29 @@ ensure_bootstrap_directory() {
   fi
 }
 
+list_source_files() {
+  local project_dir=$1 script_dir=$2 source_path source_file
+  local -a source_paths=()
+  while IFS= read -r source_path; do
+    case $source_path in '' | \#*) continue ;; esac
+    source_paths+=(":(top,literal)$source_path")
+  done <"$script_dir/sandbox/desktop-build.inputs"
+  [[ ${#source_paths[@]} -gt 0 ]] || fail 'Desktop build input manifest is empty'
+  git -C "$project_dir" ls-files -z --cached --others --exclude-standard --deduplicate -- "${source_paths[@]}" |
+    while IFS= read -r -d '' source_file; do
+      case /$source_file/ in
+        */.git/* | */git_old/* | */.local/* | */.repos/* | */.t3fork/* | */.codex/* | */.aws/* | */.agents/* | \
+          */.env*/* | */.npmrc/* | */node_modules/* | */dist/* | */dist-electron/* | */dist-exe/* | \
+          */target/* | */release/* | */release-mock/* | */.vite-plus/* | */.turbo/*) continue ;;
+      esac
+      if [[ -e "$project_dir/$source_file" || -L "$project_dir/$source_file" ]]; then
+        printf '%s\0' "$source_file"
+      fi
+    done
+}
+
 main() {
-  local arch='' check=0 arch_seen=0 worktree='' print_paths=0 allow_downloads=0
+  local arch='' check=0 arch_seen=0 worktree='' print_paths=0 print_source_files=0 allow_downloads=0
   local -a command_args=()
   while [[ $# -gt 0 ]]; do
     case $1 in
@@ -85,6 +107,14 @@ main() {
           exit 2
         }
         print_paths=1
+        shift
+        ;;
+      --print-source-files)
+        [[ $print_source_files == 0 ]] || {
+          usage >&2
+          exit 2
+        }
+        print_source_files=1
         shift
         ;;
       --allow-downloads)
@@ -126,6 +156,10 @@ main() {
     usage >&2
     exit 2
   }
+  [[ $print_source_files == 0 || ($print_paths == 0 && $check == 0 && ${#command_args[@]} == 0) ]] || {
+    usage >&2
+    exit 2
+  }
 
   local script_path script_dir project_dir shared_dir shared_git helper_git build_root shared_root tools_dir cache_dir run_dir probe_dir output_dir
   local os_temp_root temp_alias_root
@@ -148,6 +182,10 @@ main() {
   if [[ $print_paths == 1 ]]; then
     printf 'Source checkout: %s\nShared checkout: %s\nShared tools: %s\nShared cache: %s\nBuild root: %s\nOutput root: %s\n' \
       "$project_dir" "$shared_dir" "$tools_dir" "$cache_dir" "$build_root" "$project_dir/release/sandboxed-macos"
+    return
+  fi
+  if [[ $print_source_files == 1 ]]; then
+    list_source_files "$project_dir" "$script_dir"
     return
   fi
   [[ $(uname -s) == Darwin ]] || fail 'This build requires macOS.'
@@ -298,23 +336,7 @@ main() {
   local commit_hash
   commit_hash=$(git -C "$project_dir" rev-parse --verify HEAD)
   build_env+=("T3FORK_COMMIT_HASH=$commit_hash")
-  git -C "$project_dir" ls-files -z --cached --others --exclude-standard --deduplicate \
-    -- . ':!.repos' ':!git_old' ':!.local' \
-    >"$run_dir/source-files.all"
-  local source_file
-  while IFS= read -r -d '' source_file; do
-    # Filter before --files-from: rsync may create implied parent directories
-    # even when a directory exclusion would have pruned a recursive traversal.
-    case /$source_file/ in
-      */.git/* | */git_old/* | */.local/* | */.repos/* | */.t3fork/* | */.codex/* | */.aws/* | */.agents/* | \
-        */.env*/* | */.npmrc/* | */node_modules/* | */dist/* | */dist-electron/* | */dist-exe/* | \
-        */target/* | */release/* | */release-mock/* | */.vite-plus/* | */.turbo/*) continue ;;
-    esac
-    # Tracked deletions stay deleted; symlinks are copied without following them.
-    if [[ -e "$project_dir/$source_file" || -L "$project_dir/$source_file" ]]; then
-      printf '%s\0' "$source_file"
-    fi
-  done <"$run_dir/source-files.all" >"$run_dir/source-files"
+  list_source_files "$project_dir" "$script_dir" >"$run_dir/source-files"
   rsync -a --from0 --files-from="$run_dir/source-files" "$project_dir/" "$run_dir/source/"
   cd "$run_dir/source"
   local node_version

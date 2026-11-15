@@ -387,44 +387,71 @@ scripts/sandboxed-desktop-build.sh --worktree "$PWD" --arch arm64
 
 `--check` tests allowed writes and denied access from subprocesses before any
 dependency install. It also works before Node, `vp`, and Rust are installed.
-`--print-paths` reports discovery without installing tools or creating build files.
-The selected source must belong to the wrapper's repository. Shared Git metadata
+`--print-paths` reports discovery without installing tools or creating build
+files. `--print-source-files` emits the NUL-delimited copy manifest without
+allocating build files, so its scope can be inspected before a build. The
+selected source must belong to the wrapper's repository. Shared Git metadata
 locates the original checkout, whose `.local/scratch/macos-build/cache` and
 `tools` directories are reused directly. Each source checkout keeps its own
 build copies, installed dependencies, temporary homes, and output directories.
-Machine-specific tool paths belong in the original checkout's `.local/AGENTS.md`.
+Machine-specific tool paths belong in the original checkout's
+`.local/AGENTS.md`.
 
-The build repeats the isolation checks, installs desktop, server, and build-tool workspace
-dependencies with the frozen lockfile, and writes the app under
-`release/sandboxed-macos/<run>/`. Existing output
-directories are rejected rather than merged with stale bundle files.
+The build repeats the isolation checks, installs desktop, server, and build-tool
+workspace dependencies with the frozen lockfile, and writes the app under
+`release/sandboxed-macos/<run>/`. Existing output directories are rejected
+rather than merged with stale bundle files.
 
-The copy includes tracked files and unignored local source edits, and excludes
-Git metadata, `.env` files, user state, existing dependencies, and build output. The wrapper passes the
-original commit as build metadata and starts children with an explicit
-environment. Custom root `.env` configuration is not included.
+The copy selects tracked files and unignored local edits only within
+`scripts/sandbox/desktop-build.inputs`. That allowlist covers desktop, server,
+web, their workspace dependencies, and the build's scripts, configuration,
+patches, native inputs, notices, and branding assets. Update it when adding a
+build input; do not widen copying to the whole repository to resolve a missing
+file. Custom commands also run against this limited source copy.
+
+Git metadata, `.env` files, user state, existing dependencies, and build output
+remain excluded. The wrapper passes the original commit as build metadata and
+starts children with an explicit environment. Custom root `.env` configuration
+is not included.
 
 Children can write their own run directory, the shared cache, and the current
 output directory. Shared bootstrap files and run parents stay read-only, and
 bootstrap rejects symlinked parent directories. Log files are opened inside the
 sandbox so child-created links cannot redirect host writes outside it.
 
-Build copies, private homes, temporary files, package caches, and logs stay under
-`.local/scratch/macos-build/`. Outside-access probe fixtures stay under
-`.local/scratch/macos-build-probes/`. These are retained for inspection; remove
-them when the related build work is complete. Packaging uses a private OS-temp
-alias pointing to the local temporary directory because ASAR globs skip hidden
-path components. Each run's `temp-alias` file records the alias directory to
-remove with that run. Installed tools and Rust toolchains
-are readable but not writable. Builds are offline by default. Missing pinned
-artifacts require approval before populating the shared cache; `--allow-downloads`
-enables network access and online installation when those downloads are approved.
-Cached Electron headers for the selected version are required before installation.
+Build copies, private homes, temporary files, package caches, and logs stay
+under `.local/scratch/macos-build/`. Outside-access probe fixtures stay under
+`.local/scratch/macos-build-probes/`. Before building, check free disk space,
+measure existing task artifacts, and validate tool paths and required cached
+artifacts before allocating a source copy. Shared download caches do not prevent
+source copies, installed dependencies, and packaging stages from consuming disk.
+
+Include task-owned failed build directories, packaging stages, partial outputs,
+probe fixtures, and temporary aliases in the plan's disposable cleanup scope.
+After a failed attempt, retain compact failure logs and remove those disposable
+artifacts before retrying. Do not accumulate failed stages for the same work.
+Reuse valid prepared dependencies and compiled output where safe; a packaging
+retry should not recreate the whole build. Preserve shared caches and unrelated
+work. If cleanup is not already authorized, obtain approval for the exact paths
+before cleanup or another attempt. Recheck available space after cleanup.
+
+After a successful installation and verification, report retained artifact sizes
+and obtain approval to remove completed build artifacts. Identify the logs and
+any rollback bundle to retain. Packaging uses a private OS-temp alias pointing
+to the local temporary directory because ASAR globs skip hidden path components.
+Each run's `temp-alias` file records the alias directory to remove with that
+run. Installed tools and Rust toolchains are readable but not writable. Builds
+are offline by default. Missing pinned artifacts require approval before
+populating the shared cache; `--allow-downloads` enables network access and
+online installation when those downloads are approved. Cached Electron headers
+for the selected version are required before installation.
 
 To run a focused check in the same environment after dependency installation:
 
 ```sh
-scripts/sandboxed-desktop-build.sh --worktree "$PWD" -- vp test run scripts/build-desktop-artifact.test.ts
+scripts/sandboxed-desktop-build.sh --worktree "$PWD" -- \
+  vp exec --filter @t3tools/scripts -- \
+  vp test run --config ../vite.config.ts build-desktop-artifact.test.ts
 ```
 
 This workflow uses macOS's deprecated `sandbox-exec` facility. The wrapper fails
