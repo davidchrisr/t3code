@@ -23,7 +23,6 @@ import type {
   DesktopPreviewRecordingInputEvent,
   DesktopPreviewScreenshotArtifact,
   DesktopPreviewTabDefaults,
-  DesktopPreviewPresentationInput,
   PreviewForwardedShortcut,
   PreviewAutomationLoadError,
 } from "@t3tools/contracts";
@@ -62,17 +61,17 @@ import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import { msg } from "gt-i18n";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import {
   MENU_ACTION_CHANNEL,
-  PREVIEW_NATIVE_FOCUS_CHANNEL,
   PREVIEW_ANNOTATION_VOICE_EVENT_CHANNEL,
   PREVIEW_PICTURE_IN_PICTURE_FRAME_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
-import { isAgentPointerInFlight } from "./GuestInput.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import * as BrowserSession from "./BrowserSession.ts";
 import {
@@ -84,18 +83,17 @@ import {
   CANCEL_PICK_CHANNEL,
   ELEMENT_PICKED_CHANNEL,
   HUMAN_INPUT_CHANNEL,
-  MOUSE_NAVIGATE_CHANNEL,
   PAGE_UNHANDLED_SHORTCUT_CHANNEL,
   RECORDING_CURSOR_CHANNEL,
   RECORDING_INPUT_CHANNEL,
   RECORDING_CONTROLLER_CHANNEL,
   RECORDING_POINTER_CHANNEL,
   START_PICK_CHANNEL,
+  THUMB_PRESS_CHANNEL,
 } from "./GuestProtocol.ts";
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
-import { createNativeBrowserView, type NativeBrowserView } from "./NativeBrowserView.ts";
 
 export type PreviewNavStatus =
   | { kind: "Idle" }
@@ -122,19 +120,9 @@ export interface PreviewTabState {
   audible: boolean;
   controller: "human" | "agent" | "none";
   capturing: boolean;
-  captureRequestId?: number | null;
   favicon?: DesktopPreviewFavicon;
   serverTab?: { readonly threadId: string; readonly tabId: string };
   updatedAt: string;
-}
-
-export interface NativeBrowserTabOptions {
-  readonly session: Session;
-  readonly partition: string;
-  readonly width: number;
-  readonly height: number;
-  readonly initialUrl?: string;
-  readonly defaults?: DesktopPreviewTabDefaults;
 }
 
 const ZOOM_LEVELS: ReadonlyArray<number> = [
@@ -150,6 +138,7 @@ const PICTURE_IN_PICTURE_JPEG_QUALITY = 80;
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
+const BUSY_PAGE_PROBE_MS = 1_000;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
 const PICTURE_IN_PICTURE_INITIAL_HEIGHT = 320;
 const PICTURE_IN_PICTURE_MIN_WIDTH = 240;
@@ -400,7 +389,8 @@ interface ManagedListeners {
   readonly webContents: Electron.WebContents;
 }
 
-type FrameCaptureConsumer = "picture-in-picture" | "recording" | "automation";
+// Each still-image request owns a separate, short-lived rendering lease.
+type FrameCaptureConsumer = "picture-in-picture" | "recording" | symbol;
 
 interface FrameCaptureSession {
   readonly recordingInputOptions?: RecordingInputOptions;
@@ -489,7 +479,7 @@ const IN_PLACE_DENIED_PROTOCOLS = new Set([
   "view-source:",
 ]);
 
-/** Popups bypass will-attach-webview hardening and would inherit the picker's contextIsolation:false. */
+/** Popups bypass will-attach-webview hardening, so they are isolated and sandboxed here. */
 const POPUP_WINDOW_OPTIONS = {
   webPreferences: {
     contextIsolation: true,
@@ -572,7 +562,6 @@ const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
 const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function* (
   artifactDirectory: string,
   pictureInPicturePreloadPath: string,
-  nativeBrowserPreloadPath: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
@@ -587,8 +576,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
   const resolvedArtifactDirectory = path.resolve(artifactDirectory);
-  const nativeViews = new Map<string, NativeBrowserView>();
-  const nativeViewLayers = new Map<string, number>();
 
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
   const annotationThemeRef = yield* Ref.make(DEFAULT_ANNOTATION_THEME);
@@ -621,7 +608,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const displayMediaHandlerSessions = new WeakSet<Session>();
   let frameCaptureWindowOpen = true;
   let currentMainWindow: BrowserWindow | undefined;
-  let initializeNativeContents: ((contents: Electron.WebContents) => void) | undefined;
   let mainWindowCleanupFiber: Fiber.Fiber<void, never> | undefined;
   const tabLifecycleLocks = new Map<
     string,
@@ -736,11 +722,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       },
       () => wc.setBackgroundThrottling(enabled),
     );
-    const native = [...nativeViews.values()].find((page) => page.webContents === wc);
-    if (native)
-      yield* attemptPromise({ operation: "frameCapture.nativeHost", webContentsId: wc.id }, () =>
-        native.setRenderingActive("frame-capture", !enabled),
-      );
   });
   const restoreFrameCaptureWebContentsBackgroundThrottling = Effect.fnUntraced(function* (
     webContentsIds: ReadonlySet<number>,
@@ -872,15 +853,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
   });
 
-  const stopAllAutomationCaptures = Effect.fn("PreviewManager.stopAllAutomationCaptures")(
-    function* () {
-      const sessions = yield* SynchronizedRef.get(frameCaptureSessionsRef);
-      yield* Effect.forEach(sessions.keys(), (tabId) => stopFrameCapture(tabId, "automation"), {
-        discard: true,
-      });
-    },
-  );
-
   const deliverEvent = (
     eventKind: "state-change" | "recording-input" | "pointer-event" | "open-link" | "find-result",
     tabId: string,
@@ -919,7 +891,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const update = Effect.fn("PreviewManager.update")(function* (
     tabId: string,
     patch: Partial<PreviewTabState>,
-    humanPoint?: { readonly x: number; readonly y: number },
   ) {
     const updatedAt = yield* currentIso;
     const next = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
@@ -935,17 +906,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     // syncTabAudible can commit after this update; emitIfCurrent prevents publishing a stale snapshot.
     if (Option.isSome(next)) {
-      if (patch.controller !== undefined && next.value.webContentsId != null) {
-        const capture = (yield* SynchronizedRef.get(frameCaptureSessionsRef)).get(tabId);
-        const webContentsId = next.value.webContentsId;
-        if (capture?.consumers.has("recording")) {
-          yield* attempt({ operation: "recording.controller", tabId }, () => {
-            const contents = webContents.fromId(webContentsId);
-            if (contents && !contents.isDestroyed())
-              contents.send(RECORDING_CONTROLLER_CHANNEL, patch.controller, humanPoint);
-          }).pipe(Effect.ignore);
-        }
-      }
       yield* emitIfCurrent(tabId, next.value);
     }
   });
@@ -957,7 +917,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const wc = webContents.fromId(tab.webContentsId);
     if (!wc || wc.isDestroyed()) return;
     yield* attempt({ operation: "assertTabZoom", tabId, webContentsId: wc.id }, () =>
-      (nativeViews.get(tabId) ?? wc).setZoomFactor(tab.zoomFactor),
+      wc.setZoomFactor(tab.zoomFactor),
     ).pipe(Effect.ignore);
   });
 
@@ -1138,28 +1098,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             ),
             scope,
           );
-          const handleDebuggerMessage = Effect.fnUntraced(function* (
-            method: string,
-            params: Record<string, unknown>,
-          ) {
-            if (method === "Page.screencastFrame") {
-              const sessionId = params["sessionId"];
-              if (typeof sessionId === "number") {
-                yield* attemptPromise(
-                  {
-                    operation: "ackScreencastFrame",
-                    webContentsId: wc.id,
-                  },
-                  () => wcDebugger.sendCommand("Page.screencastFrameAck", { sessionId }),
-                ).pipe(Effect.ignore);
-              }
-            }
+          const handleDebuggerMessage = Effect.fnUntraced(function* (method: string) {
             if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
               yield* Queue.offer(consoleReleases, undefined);
             }
           });
-          const onMessage: BrowserControlSession["onMessage"] = (_event, method, params) => {
-            runFork(handleDebuggerMessage(method, params));
+          const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
+            runFork(handleDebuggerMessage(method));
           };
           const control: BrowserControlSession = {
             webContentsId: wc.id,
@@ -1474,21 +1419,75 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         }),
       );
     };
+    let humanInputWorker = false;
+    let humanInputDeadline = 0;
+    let listening = true;
+    const publishHumanController = Effect.fn("PreviewManager.publishHumanController")(function* (
+      controller: "human" | "none",
+      humanPoint?: { readonly x: number; readonly y: number },
+    ) {
+      const now = yield* currentMillis;
+      const updatedAt = yield* currentIso;
+      const result = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+        const current = tabs.get(tabId);
+        if (
+          !current ||
+          current.webContentsId !== wc.id ||
+          (controller === "human"
+            ? !listening || webContents.fromId(wc.id) !== wc
+            : current.controller !== "human" || humanInputDeadline > now)
+        )
+          return [undefined, tabs] as const;
+        const changed = current.controller !== controller;
+        const state = changed ? { ...current, controller, updatedAt } : current;
+        return [
+          { state, changed },
+          changed
+            ? replaceMap(tabs, (copy) => {
+                copy.set(tabId, state);
+              })
+            : tabs,
+        ] as const;
+      });
+      if (!result) return;
+      const capture = (yield* SynchronizedRef.get(frameCaptureSessionsRef)).get(tabId);
+      if (capture?.consumers.has("recording")) {
+        yield* attempt({ operation: "recording.controller", tabId }, () => {
+          if (!wc.isDestroyed()) wc.send(RECORDING_CONTROLLER_CHANNEL, controller, humanPoint);
+        }).pipe(Effect.ignore);
+      }
+      if (result.changed) yield* emitIfCurrent(tabId, result.state);
+    });
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.gen(function* () {
+        listening = false;
+        humanInputDeadline = 0;
+        yield* publishHumanController("none");
+      }),
+    );
     const handleHumanInput = Effect.fn("PreviewManager.handleHumanInput")(function* (
       rawSignal?: unknown,
     ) {
-      yield* update(
-        tabId,
-        { controller: "human" },
+      if (!listening) return;
+      humanInputDeadline = (yield* currentMillis) + 750;
+      if (!humanInputWorker) {
+        humanInputWorker = true;
+        yield* Effect.gen(function* () {
+          let remaining: number;
+          while ((remaining = humanInputDeadline - (yield* currentMillis)) > 0) {
+            yield* Effect.sleep(remaining);
+          }
+          humanInputWorker = false;
+          yield* publishHumanController("none");
+        }).pipe(Effect.forkIn(scope));
+      }
+      yield* publishHumanController(
+        "human",
         isPreviewInputSignal(rawSignal) && rawSignal.kind === "pointer"
           ? { x: rawSignal.x, y: rawSignal.y }
           : undefined,
       );
-      yield* Effect.sleep(750);
-      const tabs = yield* SynchronizedRef.get(tabsRef);
-      if (tabs.get(tabId)?.controller === "human") {
-        yield* update(tabId, { controller: "none" });
-      }
     });
     const recordingInput = (_event: unknown, input: unknown) => {
       if (!isRecordingInput(input)) return;
@@ -1522,15 +1521,27 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const humanInput = (_event: unknown, rawSignal?: unknown): void => {
       runFork(handleHumanInput(rawSignal));
     };
-    const mouseNavigate = (_event: unknown, payload?: unknown): void => {
-      const direction =
-        typeof payload === "object" && payload !== null && "direction" in payload
-          ? (payload as { direction?: unknown }).direction
-          : undefined;
-      if (direction !== "back" && direction !== "forward") return;
+    // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
+    const beforeMouse = (event: Electron.Event, mouse: Electron.MouseInputEvent): void => {
+      // Electron reports thumb buttons as "back" and "forward", which its typings omit.
+      const button: string | undefined = mouse.button;
+      if (button !== "back" && button !== "forward") return;
+      if (mouse.type !== "mouseDown" && mouse.type !== "mouseUp") return;
+      event.preventDefault();
+      // The page never sees the press, so the guest replays it; these coordinates are DIPs, not CSS px.
+      const zoom = wc.getZoomFactor();
+      const phase = mouse.type === "mouseDown" ? "down" : "up";
+      wc.send(
+        THUMB_PRESS_CHANNEL,
+        phase,
+        mouse.x / zoom,
+        mouse.y / zoom,
+        button === "back" ? 3 : 4,
+      );
+      if (phase !== "up") return;
       runFork(
         attempt({ operation: "mouseNavigate", tabId, webContentsId: wc.id }, () => {
-          if (direction === "back") {
+          if (button === "back") {
             if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
           } else if (wc.navigationHistory.canGoForward()) {
             wc.navigationHistory.goForward();
@@ -1555,25 +1566,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         syncMenuShortcuts(window.webContents, input);
       });
     };
-    const nativeFocus = () => {
-      if (isAgentPointerInFlight(wc) || !wc.focusedFrame) return;
-      const window = currentMainWindow;
-      const canNotify = () =>
-        window !== undefined &&
-        window === currentMainWindow &&
-        nativeViews.get(tabId)?.webContents === wc &&
-        !window.isDestroyed() &&
-        window.isVisible() &&
-        !window.isMinimized() &&
-        window.isFocused() &&
-        !window.webContents.isDestroyed();
-      if (!canNotify()) return;
-      runFork(
-        attempt({ operation: "nativeFocus", tabId, webContentsId: wc.id }, () => {
-          if (canNotify()) window!.webContents.send(PREVIEW_NATIVE_FOCUS_CHANNEL, tabId);
-        }).pipe(Effect.ignore),
-      );
-    };
     const findForwardedShortcut = (keys: Parameters<typeof matchesKeybindingShortcut>[0]) =>
       !(
         hostPlatform !== "darwin" &&
@@ -1590,7 +1582,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
     const beforeInput = (event: Electron.Event, input: Electron.Input): void => {
       syncMenuShortcuts(wc, input);
-      const host = nativeViews.has(tabId) ? currentMainWindow?.webContents : wc.hostWebContents;
+      const host = wc.hostWebContents;
       if (
         input.type === "keyUp" &&
         ["Control", "Meta", "Alt"].includes(input.key) &&
@@ -1676,10 +1668,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.off("found-in-page", foundInPage as never);
         wc.off("did-create-window", windowCreated);
         wc.off("before-input-event", beforeInput);
-        wc.off("focus", nativeFocus);
+        wc.off("before-mouse-event", beforeMouse);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
-        wc.ipc.off(MOUSE_NAVIGATE_CHANNEL, mouseNavigate);
         wc.ipc.off(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
         detachPasskeys();
       }).pipe(Effect.ignore),
@@ -1700,7 +1691,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.on("found-in-page", foundInPage as never);
         wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
-        wc.ipc.on(MOUSE_NAVIGATE_CHANNEL, mouseNavigate);
         wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
         detachPasskeys = passkeys.attachGuest(wc);
         wc.setWindowOpenHandler((details) => {
@@ -1714,21 +1704,33 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               emitOpenLink({
                 tabId,
                 url: details.url,
-                background: details.disposition === "background-tab",
+                // A person's own click or key leaves the guest a focused frame; GuestInput hands
+                // focus back after the agent's press, so a foreground tab would take it again.
+                background:
+                  details.disposition === "background-tab" ||
+                  (wc.focusedFrame === null && browserHost.agentLedPage(wc)),
               }),
             );
             return { action: "deny" };
           }
+          const { postBody } = details;
           runFork(
             attemptPromise({ operation: "openPreviewWindow", tabId, webContentsId: wc.id }, () =>
-              wc.loadURL(details.url),
+              postBody
+                ? wc.loadURL(details.url, {
+                    postData: postBody.data,
+                    extraHeaders: postBody.boundary
+                      ? `content-type: ${postBody.contentType}; boundary=${postBody.boundary}`
+                      : `content-type: ${postBody.contentType}`,
+                  })
+                : wc.loadURL(details.url),
             ).pipe(Effect.ignore),
           );
           return { action: "deny" };
         });
         wc.on("did-create-window", windowCreated);
         wc.on("before-input-event", beforeInput);
-        wc.on("focus", nativeFocus);
+        wc.on("before-mouse-event", beforeMouse);
       });
       yield* Ref.update(attachedRef, (attached) =>
         replaceMap(attached, (copy) => {
@@ -1741,7 +1743,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   const setMainWindow = Effect.fn("PreviewManager.setMainWindow")(function* (
     window: BrowserWindow,
-    initializeContents?: (contents: Electron.WebContents) => void,
   ) {
     if (mainWindowCleanupFiber) {
       yield* Fiber.join(mainWindowCleanupFiber);
@@ -1755,32 +1756,17 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           yield* setWindowBackgroundThrottling(window, false);
         }
         yield* Ref.set(mainWindowRef, Option.some(window));
-        initializeNativeContents = initializeContents;
-        for (const page of nativeViews.values()) {
-          page.setMainWindow(window);
-          initializeNativeContents?.(page.webContents);
-        }
         currentMainWindow = window;
         frameCaptureWindowOpen = true;
         window.once("closed", () => {
           if (currentMainWindow !== window) return;
           currentMainWindow = undefined;
-          for (const page of nativeViews.values()) {
-            try {
-              page.park();
-            } catch (cause) {
-              runFork(Effect.logWarning("Failed to park a native browser page.", { cause }));
-            }
-          }
           frameCaptureWindowOpen = false;
           mainWindowCleanupFiber = runFork(
-            Effect.all(
-              [closeAllPictureInPicture(), stopAllRecordings(), stopAllAutomationCaptures()],
-              {
-                concurrency: "unbounded",
-                discard: true,
-              },
-            ).pipe(Effect.ignore),
+            Effect.all([closeAllPictureInPicture(), stopAllRecordings()], {
+              concurrency: "unbounded",
+              discard: true,
+            }).pipe(Effect.ignore),
           );
         });
         return [undefined, sessions] as const;
@@ -1850,10 +1836,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         cancelPickElement(tabId),
         closePictureInPicture(tabId),
         stopFrameCapture(tabId, "recording"),
-        stopFrameCapture(tabId, "automation"),
       ],
       {
-        concurrency: 4,
+        concurrency: 3,
         discard: true,
       },
     );
@@ -1869,7 +1854,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     });
     if (Option.isNone(tab)) return;
     const closedTab = tab.value;
-    if (closedTab.serverTab) browserHost.setShown(closedTab.serverTab, undefined);
+    if (closedTab.serverTab) {
+      browserHost.setShown(closedTab.serverTab, undefined);
+      browserHost.setCaptureDrawn(closedTab.serverTab, undefined);
+    }
     if (closedTab.webContentsId != null) {
       yield* Effect.all(
         [
@@ -1879,11 +1867,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         { concurrency: 2, discard: true },
       );
     }
-    const nativeView = nativeViews.get(tabId);
-    nativeViews.delete(tabId);
-    nativeViewLayers.delete(tabId);
-    if (nativeView)
-      yield* attemptPromise({ operation: "closeNativeBrowser", tabId }, () => nativeView.close());
     const updatedAt = yield* currentIso;
     const closed: PreviewTabState = {
       ...closedTab,
@@ -1936,14 +1919,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     const wc = webContents.fromId(webContentsId);
     const mainWindow = yield* Ref.get(mainWindowRef);
-    const nativeView = nativeViews.get(tabId);
     if (
       !wc ||
       wc.isDestroyed() ||
-      (nativeView
-        ? nativeView.webContents !== wc
-        : wc.getType() !== "webview" ||
-          (Option.isSome(mainWindow) && wc.hostWebContents !== mainWindow.value.webContents))
+      wc.getType() !== "webview" ||
+      (Option.isSome(mainWindow) && wc.hostWebContents !== mainWindow.value.webContents)
     ) {
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
@@ -1986,7 +1966,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     // Restore the tab's zoom before publishing the guest so it never paints at inherited app zoom.
     yield* attempt({ operation: "registerWebview.restoreZoomFactor", tabId, webContentsId }, () =>
-      (nativeViews.get(tabId) ?? wc).setZoomFactor(currentTab.zoomFactor),
+      wc.setZoomFactor(currentTab.zoomFactor),
     );
     // Replacement guests start unmuted; restore mute before publishing them.
     yield* attempt({ operation: "registerWebview.restoreAudioMuted", tabId, webContentsId }, () =>
@@ -2051,8 +2031,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     // Concurrent actions targeted the previous guest; reconcile this one with committed zoom and mute.
     yield* assertTabZoom(tabId);
     yield* assertTabAudioMuted(tabId).pipe(Effect.ignore);
-    if (registered.serverTab) yield* restoreControlSession(tabId, wc);
-    else runFork(restoreControlSession(tabId, wc));
+    runFork(restoreControlSession(tabId, wc));
     yield* emitIfCurrent(tabId, registered);
     // Ownership checks dropped pre-attach audibility events; reconcile through the event path.
     yield* syncTabAudible(tabId, wc, yield* readAudible);
@@ -2086,240 +2065,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     );
   });
 
-  const updateNativePresentation = Effect.fn("PreviewManager.updateNativePresentation")(function* (
-    input: DesktopPreviewPresentationInput,
-    rendererId?: number,
-  ) {
-    yield* withTabLifecycleLock(
-      input.tabId,
-      Effect.gen(function* () {
-        const page = nativeViews.get(input.tabId);
-        const window = currentMainWindow;
-        if (
-          !page ||
-          !input.nativeView ||
-          !window ||
-          window.isDestroyed() ||
-          window.webContents.id !== rendererId
-        )
-          return;
-        const { bounds, contentSize, scale, cornerRadius, interactive, visible } = input.nativeView;
-        const [width = 0, height = 0] = window.getContentSize();
-        if (
-          visible &&
-          (bounds.x < 0 ||
-            bounds.y < 0 ||
-            bounds.x + bounds.width > width + 1 ||
-            bounds.y + bounds.height > height + 1)
-        ) {
-          yield* attempt({ operation: "parkNativeBrowser", tabId: input.tabId }, () => page.park());
-          return;
-        }
-        yield* attemptPromise({ operation: "updateNativeLayout", tabId: input.tabId }, () =>
-          page.setLayout(contentSize, scale, bounds.width, bounds.height, input.nativeView?.cursor),
-        );
-        yield* attempt({ operation: "updateNativePresentation", tabId: input.tabId }, () => {
-          page.setInteractive(interactive);
-          if (visible) {
-            nativeViewLayers.set(input.tabId, input.nativeView!.zIndex);
-            page.present(window, bounds, cornerRadius);
-          } else {
-            nativeViewLayers.delete(input.tabId);
-            page.park();
-          }
-          for (const [id] of [...nativeViewLayers].sort((left, right) => left[1] - right[1]))
-            nativeViews.get(id)?.raise();
-        });
-      }),
-    );
-  });
-
-  const createNativeTab = Effect.fn("PreviewManager.createNativeTab")(function* (
-    tabId: string,
-    options: NativeBrowserTabOptions,
-  ) {
-    return yield* withTabLifecycleLock(
-      tabId,
-      Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const existing = nativeViews.get(tabId);
-          if (existing) {
-            if (existing.webContents.isDestroyed())
-              return yield* new PreviewWebviewNotInitializedError({ tabId });
-            if (existing.webContents.session !== options.session) {
-              return yield* new PreviewOperationError({
-                operation: "createNativeTab",
-                tabId,
-                cause: new Error("The browser tab already belongs to another profile."),
-              });
-            }
-            const state = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
-            if (!state) return yield* new PreviewTabNotFoundError({ tabId });
-            yield* emit(tabId, state);
-            return state;
-          }
-          const mainWindow = yield* Ref.get(mainWindowRef);
-          if (Option.isNone(mainWindow) || mainWindow.value.isDestroyed())
-            return yield* new PreviewMainWindowClosedError({ tabId });
-          if ((yield* SynchronizedRef.get(tabsRef)).has(tabId)) {
-            return yield* new PreviewOperationError({
-              operation: "createNativeTab",
-              tabId,
-              cause: new Error("The browser tab already has renderer-owned content."),
-            });
-          }
-          const initialize = Effect.gen(function* () {
-            const state = yield* createTabUnlocked(tabId, options.defaults);
-            const page: NativeBrowserView = yield* attemptPromise(
-              { operation: "createNativeTab", tabId },
-              () =>
-                createNativeBrowserView({
-                  session: options.session,
-                  partition: options.partition,
-                  zoomFactor: state.zoomFactor,
-                  onFailure: (description) => {
-                    runFork(
-                      Effect.gen(function* () {
-                        if (nativeViews.get(tabId) !== page) return;
-                        const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
-                        if (!tab) return;
-                        yield* update(tabId, {
-                          navStatus: {
-                            kind: "LoadFailed",
-                            url: tab.navStatus.kind === "Idle" ? "about:blank" : tab.navStatus.url,
-                            title: "",
-                            code: -2,
-                            description,
-                          },
-                        });
-                      }),
-                    );
-                  },
-                  passkeyBridgeEnabled: passkeys.bridgeEnabled,
-                  preload: nativeBrowserPreloadPath,
-                  mainWindow: mainWindow.value,
-                  width: options.width,
-                  height: options.height,
-                }),
-            );
-            nativeViews.set(tabId, page);
-            const activeWindow = currentMainWindow;
-            if (!activeWindow || activeWindow.isDestroyed())
-              return yield* new PreviewMainWindowClosedError({ tabId });
-            page.setMainWindow(activeWindow);
-            yield* attempt({ operation: "createNativeTab.initializeContents", tabId }, () =>
-              initializeNativeContents?.(page.webContents),
-            );
-            yield* restore(
-              registerWebviewUnlocked(
-                tabId,
-                page.webContents.id,
-                tabLifecycleGenerations.get(tabId),
-              ),
-            );
-            if (options.initialUrl && options.initialUrl !== "about:blank") {
-              const url = yield* attempt({ operation: "createNativeTab.normalizeUrl", tabId }, () =>
-                normalizePreviewUrl(options.initialUrl!),
-              );
-              runFork(
-                attemptPromise({ operation: "createNativeTab.loadURL", tabId }, () =>
-                  page.webContents.loadURL(url),
-                ).pipe(Effect.ignore),
-              );
-            }
-            return (yield* SynchronizedRef.get(tabsRef)).get(tabId) ?? state;
-          });
-          return yield* initialize.pipe(
-            Effect.onError(() =>
-              closeTabUnlocked(tabId).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Failed to release a native browser after startup.", {
-                    tabId,
-                    error,
-                  }),
-                ),
-              ),
-            ),
-          );
-        }),
-      ),
-    );
-  });
-
-  // URL tabs can paint before registerWebview; set the background at attach time.
-  const prepareWebview = Effect.fn("PreviewManager.prepareWebview")(function* (
-    wc: Electron.WebContents,
-  ) {
-    yield* rendererHistory.register(wc, { surface: "preview" });
-    const webContentsId = wc.id;
-    wc.on("did-start-navigation", (event) => {
-      if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
-    });
-    wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
-      if (code === -3 || !isMainFrame) return;
-      guestLoadFailures.set(webContentsId, {
-        url: validatedUrl || wc.getURL(),
-        code,
-        description,
-      });
-    });
-    wc.once("destroyed", () => {
-      guestLoadFailures.delete(webContentsId);
-      runFork(hideDestroyedGuest(webContentsId));
-      runFork(detachControlSession(webContentsId));
-    });
-    yield* ensureControlSession(wc).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logDebug("Preview webview control session was not opened on attach.", {
-          webContentsId,
-          cause,
-        }),
-      ),
-    );
-  });
-
-  const navigate = Effect.fn("PreviewManager.navigate")(function* (tabId: string, rawUrl: string) {
-    const url = yield* attempt({ operation: "navigate.normalizeUrl", tabId }, () =>
-      normalizePreviewUrl(rawUrl),
-    );
-    const updatedAt = yield* currentIso;
-    const pending = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
-      const current = tabs.get(tabId);
-      const next: PreviewTabState = {
-        tabId,
-        webContentsId: current?.webContentsId ?? null,
-        navStatus: {
-          kind: "Loading",
-          url,
-          title: current?.navStatus.kind === "Idle" || !current ? "" : current.navStatus.title,
-        },
-        canGoBack: current?.canGoBack ?? false,
-        canGoForward: current?.canGoForward ?? false,
-        zoomFactor: current?.zoomFactor ?? DEFAULT_ZOOM_FACTOR,
-        pictureInPicture: current?.pictureInPicture ?? false,
-        colorScheme: current?.colorScheme ?? "system",
-        // Keep audibility until Chromium replaces the document; clearing it here can lose the final transition.
-        audioMuted: current?.audioMuted ?? false,
-        audible: current?.audible ?? false,
-        controller: current?.controller ?? "none",
-        capturing: current?.capturing ?? false,
-        captureRequestId: current?.captureRequestId ?? null,
-        ...(current?.favicon ? { favicon: current.favicon } : {}),
-        ...(current?.serverTab ? { serverTab: current.serverTab } : {}),
-        updatedAt,
-      };
-      return [
-        next,
-        replaceMap(tabs, (copy) => {
-          copy.set(tabId, next);
-        }),
-      ] as const;
-    });
-    yield* emitIfCurrent(tabId, pending);
-    if (pending.webContentsId == null) return;
-    const webContentsId = pending.webContentsId;
-    const wc = webContents.fromId(webContentsId);
-    if (!wc || wc.isDestroyed()) {
+  // Clears a tab's dead guest so callers see "no webview" until the renderer registers a new one.
+  const detachDestroyedWebContents = Effect.fn("PreviewManager.detachDestroyedWebContents")(
+    function* (tabId: string, webContentsId: number) {
       const expectedAttachment = (yield* Ref.get(attachedRef)).get(webContentsId);
       yield* withTabLifecycleLock(
         tabId,
@@ -2359,8 +2107,114 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           if (Option.isSome(detached)) yield* emitIfCurrent(tabId, detached.value);
         }),
       );
+    },
+  );
+
+  // URL tabs can paint before registerWebview; set the background at attach time.
+  const prepareWebview = Effect.fn("PreviewManager.prepareWebview")(function* (
+    wc: Electron.WebContents,
+  ) {
+    yield* rendererHistory.register(wc, { surface: "preview" });
+    const webContentsId = wc.id;
+    wc.on("did-start-navigation", (event) => {
+      if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
+    });
+    wc.on("did-fail-load", (_event, code, description, validatedUrl, isMainFrame) => {
+      if (code === -3 || !isMainFrame) return;
+      guestLoadFailures.set(webContentsId, {
+        url: validatedUrl || wc.getURL(),
+        code,
+        description,
+      });
+    });
+    wc.once("destroyed", () => {
+      guestLoadFailures.delete(webContentsId);
+      runFork(
+        Effect.gen(function* () {
+          yield* hideDestroyedGuest(webContentsId);
+          const tabId = yield* tabIdForWebContents(webContentsId);
+          if (tabId) yield* detachDestroyedWebContents(tabId, webContentsId);
+        }),
+      );
+      runFork(detachControlSession(webContentsId));
+    });
+    yield* ensureControlSession(wc).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Preview webview control session was not opened on attach.", {
+          webContentsId,
+          cause,
+        }),
+      ),
+    );
+  });
+
+  /**
+   * A same-site navigation reuses the renderer, so it never commits while a page script holds it.
+   * Runs before the navigation starts: Chromium does not deliver a terminate once one is pending.
+   */
+  const leaveBusyPage = Effect.fn("PreviewManager.leaveBusyPage")(function* (
+    wc: Electron.WebContents,
+  ) {
+    const control = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
+    if (!control) return;
+    const answered = yield* Effect.promise(() =>
+      control.debugger.sendCommand("Runtime.evaluate", { expression: "0" }).then(
+        () => undefined,
+        () => undefined,
+      ),
+    ).pipe(Effect.timeoutOption(BUSY_PAGE_PROBE_MS));
+    if (Option.isSome(answered)) return;
+    // Not awaited: a renderer blocked on something other than script may never acknowledge it.
+    yield* Effect.sync(() => {
+      void control.debugger.sendCommand("Runtime.terminateExecution").catch(() => undefined);
+    });
+  });
+
+  const navigate = Effect.fn("PreviewManager.navigate")(function* (tabId: string, rawUrl: string) {
+    const url = yield* attempt({ operation: "navigate.normalizeUrl", tabId }, () =>
+      normalizePreviewUrl(rawUrl),
+    );
+    const updatedAt = yield* currentIso;
+    const pending = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
+      const current = tabs.get(tabId);
+      const next: PreviewTabState = {
+        tabId,
+        webContentsId: current?.webContentsId ?? null,
+        navStatus: {
+          kind: "Loading",
+          url,
+          title: current?.navStatus.kind === "Idle" || !current ? "" : current.navStatus.title,
+        },
+        canGoBack: current?.canGoBack ?? false,
+        canGoForward: current?.canGoForward ?? false,
+        zoomFactor: current?.zoomFactor ?? DEFAULT_ZOOM_FACTOR,
+        pictureInPicture: current?.pictureInPicture ?? false,
+        colorScheme: current?.colorScheme ?? "system",
+        // Keep audibility until Chromium replaces the document; clearing it here can lose the final transition.
+        audioMuted: current?.audioMuted ?? false,
+        audible: current?.audible ?? false,
+        controller: current?.controller ?? "none",
+        capturing: current?.capturing ?? false,
+        ...(current?.favicon ? { favicon: current.favicon } : {}),
+        ...(current?.serverTab ? { serverTab: current.serverTab } : {}),
+        updatedAt,
+      };
+      return [
+        next,
+        replaceMap(tabs, (copy) => {
+          copy.set(tabId, next);
+        }),
+      ] as const;
+    });
+    yield* emitIfCurrent(tabId, pending);
+    if (pending.webContentsId == null) return;
+    const webContentsId = pending.webContentsId;
+    const wc = webContents.fromId(webContentsId);
+    if (!wc || wc.isDestroyed()) {
+      yield* detachDestroyedWebContents(tabId, webContentsId);
       return;
     }
+    yield* leaveBusyPage(wc);
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),
@@ -2396,17 +2250,28 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     yield* attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
   });
 
+  const leavePage = Effect.fn("PreviewManager.leavePage")(function* (
+    operation: string,
+    tabId: string,
+    use: (wc: Electron.WebContents) => void,
+  ) {
+    const wc = yield* requireWebContents(tabId);
+    yield* leaveBusyPage(wc);
+    yield* attempt({ operation, tabId, webContentsId: wc.id }, () => use(wc));
+  });
+
   const goBack = (tabId: string) =>
-    withWebContents("goBack", tabId, (wc) => {
+    leavePage("goBack", tabId, (wc) => {
       if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     });
   const goForward = (tabId: string) =>
-    withWebContents("goForward", tabId, (wc) => {
+    leavePage("goForward", tabId, (wc) => {
       if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
     });
-  const refresh = (tabId: string) => withWebContents("refresh", tabId, (wc) => wc.reload());
+  const refresh = (tabId: string) => leavePage("refresh", tabId, (wc) => wc.reload());
+  const stopLoading = (tabId: string) => withWebContents("stopLoading", tabId, (wc) => wc.stop());
   const hardReload = (tabId: string) =>
-    withWebContents("hardReload", tabId, (wc) => wc.reloadIgnoringCache());
+    leavePage("hardReload", tabId, (wc) => wc.reloadIgnoringCache());
   const findInPage = (
     tabId: string,
     text: string,
@@ -2421,6 +2286,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       Effect.catchTags({
         PreviewTabNotFoundError: () => Effect.void,
         PreviewWebContentsNotFoundError: () => Effect.void,
+        PreviewWebviewNotInitializedError: () => Effect.void,
       }),
     );
 
@@ -2694,7 +2560,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       const wc = webContents.fromId(tab.webContentsId);
       if (wc && !wc.isDestroyed()) {
         yield* attempt({ operation: "applyZoom", tabId, webContentsId: wc.id }, () =>
-          (nativeViews.get(tabId) ?? wc).setZoomFactor(next),
+          wc.setZoomFactor(next),
         );
       }
     }
@@ -2734,34 +2600,11 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         return;
       }
       if (afterAttach.serverTab) {
-        yield* listenToBrowserHost;
         browserHost.attach(afterAttach.serverTab, {
-          runtimeTabId: tabId,
           webContents: wc,
           debugger: control.debugger,
-          ...(nativeViews.has(tabId)
-            ? {
-                nativeView: {
-                  setProtocolActive: (active) =>
-                    nativeViews.get(tabId)?.setRenderingActive("protocol", active) ??
-                    Promise.reject(new Error("The native browser page is closed.")),
-                  applicationHost: () => {
-                    const window = currentMainWindow;
-                    if (!window || window.isDestroyed()) return undefined;
-                    return {
-                      webContents: window.webContents,
-                      isWindowFocused: () =>
-                        currentMainWindow === window && !window.isDestroyed() && window.isFocused(),
-                    };
-                  },
-                  rendererId: () =>
-                    currentMainWindow && !currentMainWindow.isDestroyed()
-                      ? currentMainWindow.webContents.id
-                      : undefined,
-                },
-              }
-            : {}),
           cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
+          annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
         });
         // CDP cannot recover a failure that happened before it attached.
         const { navStatus } = afterAttach;
@@ -2837,12 +2680,21 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     if (serverTab) browserHost.setShown(serverTab, shown);
   });
 
+  const setCaptureDrawn = Effect.fn("PreviewManager.setCaptureDrawn")(function* (
+    tabId: string,
+    drawn: boolean,
+  ) {
+    const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
+    if (serverTab) browserHost.setCaptureDrawn(serverTab, drawn);
+  });
+
   // A window reload or guest crash destroys the guest without the renderer reporting it hidden.
   // The renderer reports again once a new guest registers.
   const hideDestroyedGuest = Effect.fnUntraced(function* (webContentsId: number) {
     for (const tab of (yield* SynchronizedRef.get(tabsRef)).values()) {
       if (tab.webContentsId === webContentsId && tab.serverTab) {
         browserHost.setShown(tab.serverTab, false);
+        browserHost.setCaptureDrawn(tab.serverTab, false);
       }
     }
   });
@@ -2881,7 +2733,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const [createdAt, millis, image] = yield* Effect.all([
       currentIso,
       currentMillis,
-      capturePageWithRetry(
+      captureStillImage(
         {
           operation: "captureScreenshot.capturePage",
           tabId,
@@ -2927,6 +2779,100 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       sizeBytes: data.byteLength,
       createdAt,
     };
+  });
+
+  const captureStillImage = Effect.fn("PreviewManager.captureStillImage")(function* (
+    errorContext: PreviewOperationContext,
+    tabId: string,
+    wc: Electron.WebContents,
+  ) {
+    const consumer = Symbol("still-image");
+    return yield* Effect.acquireUseRelease(
+      startFrameCapture(tabId, consumer),
+      () =>
+        Effect.gen(function* () {
+          // A DOM mutation can precede its compositor frame even in a shown
+          // window. Keep the original guest rendering through the next paint;
+          // a hidden guest otherwise returns old pixels or never completes.
+          const probe = Effect.fn("PreviewManager.probeStillImagePaint")(function* (
+            send: (
+              method: string,
+              params?: Record<string, unknown>,
+            ) => Effect.Effect<unknown, PreviewOperationError>,
+          ) {
+            // CDP executes against the current document without Electron's
+            // did-stop-loading gate. Isolate scheduling globals from page code.
+            const tree = (yield* send("Page.getFrameTree")) as
+              | { frameTree?: { frame?: { id?: string } } }
+              | undefined;
+            const frameId = tree?.frameTree?.frame?.id;
+            if (typeof frameId !== "string")
+              return yield* new PreviewOperationError({
+                ...errorContext,
+                cause: new Error("The preview paint frame is unavailable."),
+              });
+            const world = (yield* send("Page.createIsolatedWorld", {
+              frameId,
+              worldName: "t3-preview-still-image",
+            })) as { executionContextId?: number } | undefined;
+            if (typeof world?.executionContextId !== "number")
+              return yield* new PreviewOperationError({
+                ...errorContext,
+                cause: new Error("The preview paint context is unavailable."),
+              });
+            const response = (yield* send("Runtime.evaluate", {
+              // Settle and release scheduled work when only timers keep running.
+              // The outer deadline still bounds a frozen renderer.
+              expression: `new Promise(resolve => { let frame; const timer = setTimeout(() => { cancelAnimationFrame(frame); resolve(false); }, ${CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS}); frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { clearTimeout(timer); resolve(true); }); }); })`,
+              contextId: world.executionContextId,
+              awaitPromise: true,
+              returnByValue: true,
+            })) as { result?: { value?: unknown }; exceptionDetails?: unknown } | undefined;
+            if (response?.exceptionDetails || response?.result?.value !== true)
+              return yield* new PreviewOperationError({
+                ...errorContext,
+                cause: new Error("The preview paint boundary was not confirmed."),
+              });
+          });
+          const paintReady = Effect.gen(function* () {
+            // Only use an existing owned session; never attach or displace
+            // another debugger to obtain a screenshot.
+            const control = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
+            if (!control)
+              return yield* new PreviewOperationError({
+                ...errorContext,
+                cause: new Error("The preview paint session is unavailable."),
+              });
+            return yield* probe((method, params) =>
+              attemptPromise(errorContext, () => control.debugger.sendCommand(method, params)),
+            );
+          }).pipe(
+            Effect.timeout(CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "Preview paint readiness was not confirmed; capturing available pixels with mutation freshness unconfirmed.",
+                { tabId, webContentsId: wc.id, error },
+              ),
+            ),
+          );
+          // Minimized guests can suspend frames even with throttling disabled.
+          // A native capture can resume them; discard its pixels and read again
+          // after the bounded paint probe.
+          const warmup = capturePageWithRetry(errorContext, tabId, wc).pipe(
+            Effect.catchTags({
+              PreviewOperationError: (error) =>
+                Effect.logWarning("Preview warmup capture failed; continuing with final capture.", {
+                  tabId,
+                  webContentsId: wc.id,
+                  error,
+                }),
+            }),
+          );
+          yield* Effect.all([paintReady, warmup], { concurrency: 2, discard: true });
+          return yield* capturePageWithRetry(errorContext, tabId, wc);
+        }),
+      () => stopFrameCapture(tabId, consumer),
+    );
   });
 
   const capturePreviewFrame = Effect.fn("PreviewManager.capturePreviewFrame")(function* (
@@ -3077,7 +3023,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       frameCaptureSessionsRef,
       (sessions) => {
         return Effect.gen(function* () {
-          if (!frameCaptureWindowOpen && !(consumer === "automation" && nativeViews.has(tabId))) {
+          if (!frameCaptureWindowOpen) {
             return yield* new PreviewMainWindowClosedError({ tabId });
           }
           const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
@@ -3253,7 +3199,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               height: PICTURE_IN_PICTURE_INITIAL_HEIGHT,
               minWidth: PICTURE_IN_PICTURE_MIN_WIDTH,
               minHeight: PICTURE_IN_PICTURE_MIN_HEIGHT,
-              title: title.length > 0 ? `Preview · ${title}` : "Browser preview",
+              title:
+                title.length > 0
+                  ? m(msg("Preview · {title}"), { title })
+                  : m(msg("Browser preview")),
               show: false,
               alwaysOnTop: true,
               autoHideMenuBar: true,
@@ -3536,10 +3485,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }),
         );
         const wc = yield* requireWebContents(tabId);
-        const requestWebContents = nativeViews.has(tabId)
-          ? currentMainWindow?.webContents
-          : wc.hostWebContents;
-        if (!requestWebContents || requestWebContents.isDestroyed()) {
+        const requestWebContents = wc.hostWebContents;
+        if (requestWebContents === null) {
           return yield* new PreviewMainWindowClosedError({ tabId });
         }
         const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
@@ -3613,7 +3560,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     data: Uint8Array,
   ) {
     const [createdAt, millis] = yield* Effect.all([currentIso, currentMillis]);
-    const id = `browser-recording-${millis.toString(36)}`;
+    const uuid = yield* random.uuidV4();
+    const id = `browser-recording-${millis.toString(36)}-${uuid.slice(0, 8)}`;
     const extension = recordingFileExtension(mimeType);
     const artifactPath = path.join(resolvedArtifactDirectory, `${id}.${extension}`);
     yield* fileSystem.makeDirectory(resolvedArtifactDirectory, { recursive: true }).pipe(
@@ -3627,7 +3575,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }),
       ),
     );
-    yield* fileSystem.writeFile(artifactPath, data).pipe(
+    yield* fileSystem.writeFile(artifactPath, data, { flag: "wx" }).pipe(
       Effect.mapError(
         (cause) =>
           new PreviewOperationError({
@@ -3715,31 +3663,39 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       { discard: true },
     );
   });
+  // A hidden or locked window draws no frames, so a guest it hid stays unpainted until unthrottled.
+  const serverCaptureLeases = new Map<string, { readonly tabId: string; readonly lease: symbol }>();
   const updateServerTabCapturing = Effect.fn("PreviewManager.updateServerTabCapturing")(
     function* (painting: {
       readonly key: { readonly threadId: string; readonly tabId: string };
       readonly active: boolean;
-      readonly requestId?: number;
     }) {
       const tab = [...(yield* SynchronizedRef.get(tabsRef)).values()].find(
         (candidate) =>
           candidate.serverTab?.threadId === painting.key.threadId &&
           candidate.serverTab.tabId === painting.key.tabId,
       );
-      if (tab && tab.capturing !== painting.active) {
-        yield* withTabLifecycleLock(
-          tab.tabId,
-          Effect.gen(function* () {
-            if (hostPlatform === "darwin") {
-              if (painting.active) yield* startFrameCapture(tab.tabId, "automation");
-              else yield* stopFrameCapture(tab.tabId, "automation");
-            }
-            yield* update(tab.tabId, {
-              capturing: painting.active,
-              captureRequestId: painting.requestId ?? null,
-            });
-          }),
+      const key = `${painting.key.threadId}\u0000${painting.key.tabId}`;
+      const held = serverCaptureLeases.get(key);
+      if (!painting.active && held) {
+        serverCaptureLeases.delete(key);
+        yield* stopFrameCapture(held.tabId, held.lease);
+      } else if (painting.active && !held && tab) {
+        const lease = Symbol("server-capture");
+        yield* startFrameCapture(tab.tabId, lease).pipe(
+          Effect.andThen(
+            Effect.sync(() => serverCaptureLeases.set(key, { tabId: tab.tabId, lease })),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Failed to unthrottle a server tab for its capture.", {
+              tabId: tab.tabId,
+              error,
+            }),
+          ),
         );
+      }
+      if (tab && tab.capturing !== painting.active) {
+        yield* update(tab.tabId, { capturing: painting.active });
       }
     },
   );
@@ -3752,16 +3708,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     return Effect.all(
       [
         browserHost.pointers.pipe(Stream.runForEach(emitAgentPointer), listen),
-        browserHost.painting.pipe(
-          Stream.runForEach((painting) =>
-            updateServerTabCapturing(painting).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("Failed to update browser capture rendering.", { error }),
-              ),
-            ),
-          ),
-          listen,
-        ),
+        browserHost.painting.pipe(Stream.runForEach(updateServerTabCapturing), listen),
       ],
       { discard: true },
     );
@@ -3822,8 +3769,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     cancelPickElement,
     captureScreenshot,
     closeTab,
-    createNativeTab,
-    updateNativePresentation,
     copyArtifactToClipboard,
     createTab,
     findInPage,
@@ -3838,6 +3783,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     prepareWebview,
     reapplyZoom,
     refresh,
+    stopLoading,
     registerWebview,
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
     setZoomFactor: (tabId: string, zoomFactor: number) =>
@@ -3848,6 +3794,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     setAnnotationSendEnabled,
     setAudioMuted,
     setShown,
+    setCaptureDrawn,
     setColorScheme,
     setMainWindow,
     setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) =>
@@ -4015,10 +3962,7 @@ export type PreviewManagerError = typeof PreviewManagerError.Type;
 export class PreviewManager extends Context.Service<
   PreviewManager,
   {
-    readonly setMainWindow: (
-      window: BrowserWindow,
-      initializeContents?: (contents: Electron.WebContents) => void,
-    ) => Effect.Effect<void, PreviewManagerError>;
+    readonly setMainWindow: (window: BrowserWindow) => Effect.Effect<void, PreviewManagerError>;
     readonly setForwardedShortcuts: (
       shortcuts: ReadonlyArray<PreviewForwardedShortcut>,
     ) => Effect.Effect<void>;
@@ -4032,14 +3976,6 @@ export class PreviewManager extends Context.Service<
       tabId: string,
       defaults?: DesktopPreviewTabDefaults,
     ) => Effect.Effect<PreviewTabState, PreviewManagerError>;
-    readonly updateNativePresentation: (
-      input: DesktopPreviewPresentationInput,
-      rendererId?: number,
-    ) => Effect.Effect<void, PreviewManagerError>;
-    readonly createNativeTab: (
-      tabId: string,
-      options: NativeBrowserTabOptions,
-    ) => Effect.Effect<PreviewTabState, PreviewManagerError>;
     readonly closeTab: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly registerWebview: (
       tabId: string,
@@ -4050,6 +3986,7 @@ export class PreviewManager extends Context.Service<
     readonly goBack: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly goForward: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly refresh: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly stopLoading: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly zoomIn: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly zoomOut: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly resetZoom: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
@@ -4074,6 +4011,7 @@ export class PreviewManager extends Context.Service<
       audioMuted: boolean,
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly setShown: (tabId: string, shown: boolean) => Effect.Effect<void>;
+    readonly setCaptureDrawn: (tabId: string, drawn: boolean) => Effect.Effect<void>;
     readonly openDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly clearCookies: (
       partitions?: ReadonlyArray<string>,
@@ -4196,7 +4134,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const operations = yield* makeNativeOperations(
     environment.browserArtifactsDir,
     environment.path.join(environment.dirname, "preview-pip-preload.cjs"),
-    environment.path.join(environment.dirname, "preview-pick-preload.cjs"),
   );
 
   return PreviewManager.of({
@@ -4218,8 +4155,6 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     ),
     isBrowserPartition: browserSession.isPartition,
     createTab: operations.createTab,
-    createNativeTab: operations.createNativeTab,
-    updateNativePresentation: operations.updateNativePresentation,
     closeTab: operations.closeTab,
     registerWebview: operations.registerWebview,
     prepareWebview: operations.prepareWebview,
@@ -4227,6 +4162,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     goBack: operations.goBack,
     goForward: operations.goForward,
     refresh: operations.refresh,
+    stopLoading: operations.stopLoading,
     zoomIn: operations.zoomIn,
     zoomOut: operations.zoomOut,
     resetZoom: operations.resetZoom,
@@ -4238,6 +4174,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     setZoomFactor: operations.setZoomFactor,
     setAudioMuted: operations.setAudioMuted,
     setShown: operations.setShown,
+    setCaptureDrawn: operations.setCaptureDrawn,
     openDevTools: operations.openDevTools,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
       yield* browserSession

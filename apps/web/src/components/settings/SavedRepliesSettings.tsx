@@ -13,7 +13,7 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { SettingsRow } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
 import {
   useScopedSettings,
@@ -23,6 +23,7 @@ import {
 } from "./useScopedSettings";
 
 export function SavedRepliesSettings() {
+  const setting = useSearchableSetting();
   const { scope } = useSettingsScope();
   const environmentScope = scope.kind === "environment" || scope.kind === "all";
   const savedReplies = useScopedSettings((settings) => settings.savedReplies);
@@ -62,7 +63,7 @@ export function SavedRepliesSettings() {
     <SettingsRow
       serverScoped
       settingKeys={["savedReplies"]}
-      {...searchableSetting("saved-replies")}
+      {...setting("saved-replies")}
       description="Reusable responses that send immediately when selected in the composer. Shared with all clients connected to this server."
     >
       {mixed || !environmentScope ? (

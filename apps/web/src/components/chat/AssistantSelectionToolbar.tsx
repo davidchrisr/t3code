@@ -4,6 +4,7 @@ import {
   type AssistantCitation,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { useGT } from "gt-react";
 import { CopyIcon, QuoteIcon } from "lucide-react";
 import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -19,7 +20,7 @@ import {
 } from "~/lib/selectionActions";
 import { Button } from "../ui/button";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { toastManager } from "../ui/toast";
 import { BackgroundThreadContext } from "./backgroundThread";
 
@@ -32,6 +33,7 @@ export function AssistantSelectionToolbar({
   threadRef: ScopedThreadRef;
   onCite: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
 }) {
+  const gt = useGT();
   const touch = useMediaQuery({ pointer: "coarse" });
   const [selection, setSelection] = useState<{
     citation: AssistantCitation;
@@ -41,7 +43,7 @@ export function AssistantSelectionToolbar({
   const toolbarRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<ReturnType<typeof observeSelectionActions> | null>(null);
   const { copyToClipboard } = useCopyToClipboard({
-    target: "selected assistant text",
+    target: namedClipboardTarget(gt("selected assistant text")),
     timeout: 0,
     onCopy: () => {
       window.getSelection()?.removeAllRanges();
@@ -160,6 +162,7 @@ export function AssistantSelectionToolbar({
       element: viewport,
       getActionElement: () => toolbarRef.current,
       restoreAfterScroll: true,
+      immediateMultiClick: true,
       touchSelection: touch,
       onSelection: update,
       onDismiss: clear,
@@ -260,7 +263,9 @@ export function AssistantSelectionToolbar({
         onClick={cite}
       >
         <QuoteIcon aria-hidden="true" className="size-3.5" />
-        {tooLong ? "Shorten selection" : "Cite"}
+        {tooLong
+          ? gt("Shorten selection")
+          : gt("Cite", { $context: "verb, button that quotes the selected text" })}
       </Button>
     </div>,
     document.body,

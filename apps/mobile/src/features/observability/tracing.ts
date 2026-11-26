@@ -14,6 +14,8 @@ export interface TracingResource {
   readonly appVariant: string;
 }
 
+export const resolveTracingConfig = (): TracingConfig | null => null;
+
 const RELEASE_CHANNEL_BY_VARIANT: Readonly<Record<string, ReleaseChannel | undefined>> = {
   development: "dev",
   preview: "preview",

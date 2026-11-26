@@ -7,10 +7,12 @@ import type { TelemetryOwner } from "./Identify.ts";
 export class AnalyticsService extends Context.Service<
   AnalyticsService,
   {
+    /** Whether the event was queued to send; false when telemetry is off. */
     readonly record: (
       event: string,
       properties?: Readonly<Record<string, unknown>>,
-    ) => Effect.Effect<void>;
+      options?: { readonly anonymous?: boolean },
+    ) => Effect.Effect<boolean>;
     readonly flush: Effect.Effect<void>;
     readonly recordOwners: (
       owners: ReadonlyArray<TelemetryOwner>,
@@ -24,7 +26,7 @@ export const layer = Layer.succeed(
   AnalyticsService,
   AnalyticsService.of({
     // Per-RPC no-ops must not create spans in the user's diagnostic exporter.
-    record: Effect.fn(() => Effect.void),
+    record: Effect.fn(() => Effect.succeed(false)),
     flush: Effect.void,
     recordOwners: Effect.fn(() => Effect.void),
   }),

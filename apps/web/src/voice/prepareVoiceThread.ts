@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import {
   finalizePromotedDraftThreadByRef,
@@ -60,7 +60,7 @@ export async function prepareVoiceThread(input: {
   if (input.needsWorktree && !input.branch)
     throw new Error("Select a base branch before starting voice in a new worktree.");
   if (input.isLocalDraftThread || input.needsWorktree) {
-    const result = await threadEnvironment.launch.run(appAtomRegistry, {
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.launch, {
       environmentId,
       input: {
         commandId: CommandId.make(randomUUID()),
@@ -122,7 +122,7 @@ export async function prepareVoiceThread(input: {
   }
   assertCurrent();
   if (persistModel) {
-    const metadata = await threadEnvironment.updateMetadata.run(appAtomRegistry, {
+    const metadata = await runAtomCommand(appAtomRegistry, threadEnvironment.updateMetadata, {
       environmentId,
       input: { threadId: thread.id, modelSelection: selection.modelSelection },
     });
@@ -130,7 +130,7 @@ export async function prepareVoiceThread(input: {
     assertCurrent();
   }
   if (selection.runtimeMode !== persistedModes.runtimeMode) {
-    const runtime = await threadEnvironment.setRuntimeMode.run(appAtomRegistry, {
+    const runtime = await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, {
       environmentId,
       input: {
         threadId: thread.id,
@@ -142,14 +142,18 @@ export async function prepareVoiceThread(input: {
     assertCurrent();
   }
   if (selection.interactionMode !== persistedModes.interactionMode) {
-    const interaction = await threadEnvironment.setInteractionMode.run(appAtomRegistry, {
-      environmentId,
-      input: {
-        threadId: thread.id,
-        createdAt: thread.createdAt,
-        interactionMode: selection.interactionMode,
+    const interaction = await runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.setInteractionMode,
+      {
+        environmentId,
+        input: {
+          threadId: thread.id,
+          createdAt: thread.createdAt,
+          interactionMode: selection.interactionMode,
+        },
       },
-    });
+    );
     if (interaction._tag === "Failure") throw squashAtomCommandFailure(interaction);
   }
   assertCurrent();

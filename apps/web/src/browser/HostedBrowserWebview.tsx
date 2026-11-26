@@ -4,7 +4,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useShallow } from "zustand/react/shallow";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { previewBridge } from "~/components/preview/previewBridge";
 import {
@@ -13,6 +13,7 @@ import {
 } from "~/components/preview/thumbButtons";
 import { usePreviewBridge } from "~/components/preview/usePreviewBridge";
 import { useClientSettingsHydrated } from "~/hooks/useSettings";
+import { useViewportSize } from "~/hooks/useViewportSize";
 import { cn, isMacPlatform } from "~/lib/utils";
 
 import { resolveBrowserSurfacePanelRect, useBrowserSurfaceStore } from "./browserSurfaceStore";
@@ -20,7 +21,10 @@ import { useActiveBrowserRecordingTabIds } from "./browserRecording";
 import {
   browserViewportSettingKey,
   resolveBrowserViewportLayout,
+  resolveBrowserViewportTransform,
   resolveFittedBrowserViewport,
+  resolveHiddenBrowserViewportFitScale,
+  resolveHiddenBrowserViewportSize,
 } from "./browserViewportLayout";
 import { BrowserDeviceToolbar } from "./BrowserDeviceToolbar";
 import { BrowserViewportResizeHandles } from "./BrowserViewportResizeHandles";
@@ -29,7 +33,6 @@ import { resolveHostedBrowserWebviewWrapperStyle } from "./hostedBrowserWebviewS
 import { usePreviewWebviewConfig } from "./previewWebviewConfigState";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
 import { useBrowserViewportResize } from "./useBrowserViewportResize";
-import { NativeHostedBrowserView } from "./NativeHostedBrowserView";
 import {
   INITIAL_WEBVIEW_CRASH_RECOVERY_STATE,
   planWebviewCrashRecovery,
@@ -51,7 +54,7 @@ declare global {
   }
 }
 
-export interface HostedBrowserViewProps {
+export function HostedBrowserWebview(props: {
   readonly threadRef: ScopedThreadRef;
   readonly tabId: string;
   readonly runtimeTabId: string;
@@ -66,17 +69,7 @@ export interface HostedBrowserViewProps {
     readonly colorScheme: DesktopPreviewColorScheme;
     readonly zoomFactor: number;
   };
-}
-
-export function HostedBrowserWebview(props: HostedBrowserViewProps) {
-  return isMacPlatform(navigator.platform) && props.serverDriven ? (
-    <NativeHostedBrowserView {...props} />
-  ) : (
-    <LegacyHostedBrowserWebview {...props} />
-  );
-}
-
-function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
+}) {
   const {
     threadRef,
     tabId,
@@ -116,15 +109,7 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     (state) => (state.activityByTabId[runtimeTabId] ?? 0) > 0,
   );
   const recordingActive = useActiveBrowserRecordingTabIds().has(runtimeTabId);
-  const reportPresentation = useEffectEvent(() =>
-    previewBridge?.updatePresentation?.({
-      tabId: runtimeTabId,
-      visible:
-        pictureInPicture ||
-        (presentation.visible && presentation.rect !== null && !document.hidden),
-    }),
-  );
-  const captureRequestId = usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
+  usePreviewBridge({ threadRef, tabId, runtimeTabId, serverDriven });
 
   const serverColorScheme = serverRendering?.colorScheme;
   const serverZoomFactor = serverRendering?.zoomFactor;
@@ -178,6 +163,7 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     if (!clientSettingsHydrated || !webview || !config || !bridge) return;
     let disposed = false;
     let recoveryTimeout: ReturnType<typeof setTimeout> | null = null;
+    let registeredWebContentsId: number | null = null;
     const register = () => {
       const lease = tabLeaseRef.current;
       if (!lease) return;
@@ -189,7 +175,7 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
           const webContentsId = webview.getWebContentsId();
           if (Number.isInteger(webContentsId) && webContentsId > 0) {
             await bridge.registerWebview(runtimeTabId, webContentsId);
-            if (!disposed) await reportPresentation();
+            registeredWebContentsId = webContentsId;
             withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, reportedShown()));
           }
         } catch {}
@@ -218,6 +204,13 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
         dismissHostPopups();
       }
     };
+    // The desktop clears a destroyed guest's id; nothing reattaches this element, so remount it.
+    const unsubscribeState = bridge.onStateChange((changedTabId, state) => {
+      if (changedTabId !== runtimeTabId || registeredWebContentsId === null) return;
+      if (state.webContentsId !== null) return;
+      registeredWebContentsId = null;
+      recoverGuest();
+    });
     webview.addEventListener("did-attach", register);
     webview.addEventListener("dom-ready", register);
     webview.addEventListener("render-process-gone", recoverGuest);
@@ -227,6 +220,7 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     return () => {
       disposed = true;
       if (recoveryTimeout !== null) clearTimeout(recoveryTimeout);
+      unsubscribeState();
       webview.removeEventListener("did-attach", register);
       webview.removeEventListener("dom-ready", register);
       webview.removeEventListener("render-process-gone", recoverGuest);
@@ -241,23 +235,6 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     webviewGeneration,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes rendered visibility and document visibility with the desktop host.
-  useEffect(() => {
-    const updatePresentation = previewBridge?.updatePresentation;
-    if (!updatePresentation || !serverDriven) return;
-    const report = () => {
-      void updatePresentation({
-        tabId: runtimeTabId,
-        visible: pictureInPicture || (active && !document.hidden),
-      });
-    };
-    report();
-    document.addEventListener("visibilitychange", report);
-    return () => {
-      document.removeEventListener("visibilitychange", report);
-      void updatePresentation({ tabId: runtimeTabId, visible: false });
-    };
-  }, [active, pictureInPicture, runtimeTabId, serverDriven]);
   const lastRect = presentation.rect;
   const layoutZoomFactor = useBrowserLayoutZoomFactor(zoomFactor);
   const viewportWidth = viewport._tag === "fill" ? null : viewport.width;
@@ -270,18 +247,14 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     setAspectRatioLocked(aspectRatio !== null);
   };
   const content = presentation.content;
-  const hiddenWidth =
-    viewport._tag !== "fill"
-      ? viewport.width * layoutZoomFactor
-      : content
-        ? content.width / content.scale
-        : (lastRect?.width ?? 1280);
-  const hiddenHeight =
-    viewport._tag !== "fill"
-      ? viewport.height * layoutZoomFactor
-      : content
-        ? content.height / content.scale
-        : (lastRect?.height ?? 800);
+  const windowSize = useViewportSize();
+  const { width: hiddenWidth, height: hiddenHeight } = resolveHiddenBrowserViewportSize({
+    setting: viewport,
+    zoomFactor: layoutZoomFactor,
+    content,
+    lastRect,
+    windowSize,
+  });
   // Build from primitives on each side of the resize hook to keep both objects cached.
   const containerSize =
     active && lastRect ? lastRect : { width: hiddenWidth, height: hiddenHeight };
@@ -343,36 +316,6 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     viewportWidth,
   ]);
 
-  const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges the committed guest layout before the desktop starts a capture
-  useLayoutEffect(() => {
-    if (captureRequestId == null || !renderingActive) return;
-    const wrapper = wrapperRef.current;
-    const guest = webviewRef.current;
-    if (!wrapper || !guest || !previewBridge?.updatePresentation) return;
-    const rect = wrapper.getBoundingClientRect();
-    if (
-      rect.width <= 0 ||
-      rect.height <= 0 ||
-      rect.right <= 0 ||
-      rect.bottom <= 0 ||
-      rect.left >= window.innerWidth ||
-      rect.top >= window.innerHeight
-    )
-      return;
-    let webContentsId: number;
-    try {
-      webContentsId = guest.getWebContentsId();
-    } catch {
-      return;
-    }
-    if (!Number.isInteger(webContentsId) || webContentsId <= 0) return;
-    void previewBridge.updatePresentation({
-      tabId: runtimeTabId,
-      visible: pictureInPicture || (active && !document.hidden),
-      captureReady: { requestId: captureRequestId, webContentsId },
-    });
-  }, [captureRequestId, renderingActive, runtimeTabId, active, pictureInPicture]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Report the mounted webview's visibility to the desktop host.
   useEffect(() => {
     const bridge = window.desktopBridge?.preview;
@@ -380,6 +323,23 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, shown));
     return () => withDesktopTab(runtimeTabId, () => bridge.setShown(runtimeTabId, false));
   }, [clientSettingsHydrated, runtimeTabId, serverDriven, shown]);
+
+  // Captures copy the guest's raster, which a scaled guest only keeps at full detail on request.
+  const fullDetail = backgroundActivity || pictureInPicture || recordingActive;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the desktop host once the guest is drawn at full detail, so its screenshot waits for that frame
+  useEffect(() => {
+    const bridge = window.desktopBridge?.preview;
+    if (!clientSettingsHydrated || !bridge || !serverDriven || !fullDetail) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() =>
+        withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, true)),
+      );
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      withDesktopTab(runtimeTabId, () => bridge.setCaptureDrawn(runtimeTabId, false));
+    };
+  }, [clientSettingsHydrated, fullDetail, runtimeTabId, serverDriven]);
 
   if (!clientSettingsHydrated || !config) return null;
 
@@ -389,6 +349,17 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
     else void previewBridge?.goForward(runtimeTabId);
   };
 
+  const renderingActive = active || backgroundActivity || pictureInPicture || recordingActive;
+  // Electron clips a guest's native surface at the window edge, so a hidden guest draws scaled to fit.
+  const fitScale =
+    active && lastRect
+      ? 1
+      : resolveHiddenBrowserViewportFitScale(
+          { width: hiddenWidth, height: hiddenHeight },
+          windowSize,
+        );
+  const viewportScale = layout.viewportScale * fitScale;
+  const viewportTransform = resolveBrowserViewportTransform(viewportScale, fullDetail);
   const wrapperStyle = resolveHostedBrowserWebviewWrapperStyle({
     active,
     renderingActive,
@@ -426,47 +397,57 @@ function LegacyHostedBrowserWebview(props: HostedBrowserViewProps) {
             onChange={commitViewportChange}
           />
         ) : null}
-        <webview
+        <div
+          // Keyed here, not on the webview: a destroyed guest's element may already be detached.
           key={webviewGeneration}
-          ref={setWebviewRef}
-          // Electron needs allowpopups at attachment. React drops boolean values for unknown attributes.
-          {...({ allowpopups: "true" } as unknown as { readonly allowpopups?: boolean })}
-          src={webviewGeneration === 0 ? initialSrc : recoverySrc}
-          partition={config.partition}
-          webpreferences={config.webPreferences}
-          {...(config.preloadUrl ? { preload: config.preloadUrl } : {})}
-          data-preview-tab={runtimeTabId}
-          data-preview-server-tab={tabId}
-          data-preview-viewport-mode={effectiveViewport._tag}
-          data-preview-viewport-key={browserViewportSettingKey(effectiveViewport)}
-          data-preview-css-width={
-            fittedSourceViewport
-              ? fittedSourceViewport.width
-              : effectiveViewport._tag === "fill"
-                ? Math.max(1, Math.round(layout.viewportWidth / layoutZoomFactor))
-                : effectiveViewport.width
-          }
-          data-preview-css-height={
-            fittedSourceViewport
-              ? fittedSourceViewport.height
-              : effectiveViewport._tag === "fill"
-                ? Math.max(1, Math.round(layout.viewportHeight / layoutZoomFactor))
-                : effectiveViewport.height
-          }
-          aria-hidden={active ? undefined : true}
-          className={cn(
-            "absolute flex overflow-hidden bg-white",
-            active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
-          )}
+          className="absolute"
           style={{
-            left: layout.viewportX,
-            top: layout.viewportY,
-            width: layout.viewportWidth / layout.viewportScale,
-            height: layout.viewportHeight / layout.viewportScale,
-            transform: layout.viewportScale < 1 ? `scale(${layout.viewportScale})` : undefined,
-            transformOrigin: "top left",
+            left: layout.viewportX * fitScale,
+            top: layout.viewportY * fitScale,
+            width: layout.viewportWidth * fitScale,
+            height: layout.viewportHeight * fitScale,
+            transformStyle: viewportTransform && fullDetail ? "preserve-3d" : undefined,
           }}
-        />
+        >
+          <webview
+            ref={setWebviewRef}
+            // Electron needs allowpopups at attachment. React drops boolean values for unknown attributes.
+            {...({ allowpopups: "true" } as unknown as { readonly allowpopups?: boolean })}
+            src={webviewGeneration === 0 ? initialSrc : recoverySrc}
+            partition={config.partition}
+            webpreferences={config.webPreferences}
+            {...(config.preloadUrl ? { preload: config.preloadUrl } : {})}
+            data-preview-tab={runtimeTabId}
+            data-preview-server-tab={tabId}
+            data-preview-viewport-mode={effectiveViewport._tag}
+            data-preview-viewport-key={browserViewportSettingKey(effectiveViewport)}
+            data-preview-css-width={
+              fittedSourceViewport
+                ? fittedSourceViewport.width
+                : effectiveViewport._tag === "fill"
+                  ? Math.max(1, Math.round(layout.viewportWidth / layoutZoomFactor))
+                  : effectiveViewport.width
+            }
+            data-preview-css-height={
+              fittedSourceViewport
+                ? fittedSourceViewport.height
+                : effectiveViewport._tag === "fill"
+                  ? Math.max(1, Math.round(layout.viewportHeight / layoutZoomFactor))
+                  : effectiveViewport.height
+            }
+            aria-hidden={active ? undefined : true}
+            className={cn(
+              "absolute top-0 left-0 flex overflow-hidden bg-white",
+              active && !layout.fillsPanel && "ring-1 ring-border/70 shadow-sm",
+            )}
+            style={{
+              width: layout.viewportWidth / layout.viewportScale,
+              height: layout.viewportHeight / layout.viewportScale,
+              transform: viewportTransform,
+              transformOrigin: "top left",
+            }}
+          />
+        </div>
         {active && effectiveViewport._tag !== "fill" && !fittedSourceViewport ? (
           <>
             <BrowserViewportResizeHandles

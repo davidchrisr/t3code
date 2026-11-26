@@ -18,8 +18,6 @@ const mocks = vi.hoisted(() => ({
   closeTab: vi.fn<DesktopPreviewBridge["closeTab"]>(),
   registerWebview: vi.fn<DesktopPreviewBridge["registerWebview"]>(),
   getPreviewConfig: vi.fn<DesktopPreviewBridge["getPreviewConfig"]>(),
-  updatePresentation: vi.fn<NonNullable<DesktopPreviewBridge["updatePresentation"]>>(),
-  captureRequestId: vi.fn<() => number | null>(),
 }));
 
 vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
@@ -45,13 +43,13 @@ vi.mock(import("~/components/preview/previewBridge"), async (original) => ({
     closeTab: mocks.closeTab,
     registerWebview: mocks.registerWebview,
     getPreviewConfig: mocks.getPreviewConfig,
-    updatePresentation: mocks.updatePresentation,
+    onStateChange: () => () => {},
   } as never,
 }));
 
 vi.mock(import("~/components/preview/usePreviewBridge"), async (original) => ({
   ...(await original()),
-  usePreviewBridge: () => mocks.captureRequestId(),
+  usePreviewBridge: () => undefined,
 }));
 
 import {
@@ -61,7 +59,6 @@ import {
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { ElectronBrowserHost } from "./ElectronBrowserHost";
-import { createCaptureActivity } from "~/components/preview/usePreviewBridge";
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -89,8 +86,6 @@ function setup(): Disposable {
     webPreferences: "contextIsolation=yes",
     preloadUrl: null,
   });
-  mocks.updatePresentation.mockReset().mockResolvedValue(undefined);
-  mocks.captureRequestId.mockReset().mockReturnValue(null);
   return {
     [Symbol.dispose]() {
       resetPreviewStateForTests();
@@ -120,44 +115,6 @@ async function renderHost() {
 }
 
 describe("ElectronBrowserHost", () => {
-  it("keeps a background guest onscreen until its screenshot completes, without revealing it", async () => {
-    using _state = setup();
-    reconcilePreviewServerSessions(threadRef, {
-      sessions: [snapshot("tab_capture", "2026-01-01T00:00:01.000Z")],
-      serverEpoch: "server-capture",
-      revision: 1,
-    });
-    await using screen = await renderHost();
-    const wrapper = screen.container.querySelector<HTMLElement>("[data-preview-viewport]")!;
-    const tabId = wrapper.dataset.previewViewport!;
-    const guest = wrapper.querySelector("webview");
-    Object.defineProperty(guest, "getWebContentsId", { value: () => 17 });
-    await vi.waitFor(() => expect(wrapper.style.left).toBe("-100000px"));
-    const capture = createCaptureActivity(tabId);
-    using _capture = { [Symbol.dispose]: capture.release };
-    mocks.captureRequestId.mockReturnValue(1);
-    mocks.updatePresentation.mockImplementation(async (input) => {
-      if (!input.captureReady) return;
-      expect(wrapper.getBoundingClientRect().left).toBe(0);
-      expect(wrapper.getBoundingClientRect().width).toBeGreaterThan(0);
-    });
-    await act(() => capture.update(true));
-    await vi.waitFor(() => {
-      expect(wrapper.style.left).toBe("0px");
-      expect(wrapper.dataset.previewRendering).toBe("active");
-      expect(mocks.updatePresentation).toHaveBeenCalledWith({
-        tabId,
-        visible: false,
-        captureReady: { requestId: 1, webContentsId: 17 },
-      });
-    });
-    await act(() => capture.update(false));
-    await vi.waitFor(() => {
-      expect(wrapper.style.left).toBe("-100000px");
-      expect(wrapper.querySelector("webview")).toBe(guest);
-    });
-  });
-
   it("never moves a tab's webview when the server reorders tabs by last update", async () => {
     using _state = setup();
     reconcilePreviewServerSessions(threadRef, {

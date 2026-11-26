@@ -2,10 +2,6 @@ import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 
-export const DESKTOP_CAPTURE_READY_TIMEOUT_MS = 2_000;
-// CDP preserves error messages but discards custom error fields.
-export const DESKTOP_CAPTURE_READY_TIMEOUT_MARKER = "[T3_CAPTURE_READY_TIMEOUT]";
-
 const TabKey = {
   threadId: TrimmedNonEmptyString,
   tabId: TrimmedNonEmptyString,
@@ -15,7 +11,6 @@ export const DesktopBrowserEvent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("attached"), ...TabKey }),
   /** Its `<webview>` went away: closed, crashed, swapped, or devtools took the debugger. */
   Schema.Struct({ type: Schema.Literal("detached"), ...TabKey }),
-  Schema.Struct({ type: Schema.Literal("visibility"), ...TabKey, visible: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("cdp"), ...TabKey, message: Schema.String }),
   /**
    * The tab's page failed to load. The desktop starts a tab's first load before

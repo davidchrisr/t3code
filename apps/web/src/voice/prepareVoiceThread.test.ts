@@ -8,6 +8,7 @@ import {
   type RuntimeMode,
   type WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { threadEnvironment } from "../state/threads";
@@ -68,25 +69,19 @@ function setup() {
     thread: { ...baseProjection.thread, id: thread.id, ...stored },
   };
   const launchResult = { threadId: thread.id, projection, resumed: false };
-  vi.mocked(threadEnvironment.launch.run).mockResolvedValue(AsyncResult.success(launchResult));
-  vi.mocked(threadEnvironment.updateMetadata.run).mockImplementation(
-    async (_registry, { input }) => {
-      if (input.modelSelection) stored.modelSelection = input.modelSelection;
-      return AsyncResult.success({ sequence: 1 });
-    },
-  );
-  vi.mocked(threadEnvironment.setRuntimeMode.run).mockImplementation(
-    async (_registry, { input }) => {
-      stored.runtimeMode = input.runtimeMode;
-      return AsyncResult.success({ sequence: 1 });
-    },
-  );
-  vi.mocked(threadEnvironment.setInteractionMode.run).mockImplementation(
-    async (_registry, { input }) => {
-      stored.interactionMode = input.interactionMode;
-      return AsyncResult.success({ sequence: 1 });
-    },
-  );
+  vi.mocked(threadEnvironment.launch.run).mockReturnValue(Effect.succeed(launchResult));
+  vi.mocked(threadEnvironment.updateMetadata.run).mockImplementation((_registry, { input }) => {
+    if (input.modelSelection) stored.modelSelection = input.modelSelection;
+    return Effect.succeed({ sequence: 1 });
+  });
+  vi.mocked(threadEnvironment.setRuntimeMode.run).mockImplementation((_registry, { input }) => {
+    stored.runtimeMode = input.runtimeMode;
+    return Effect.succeed({ sequence: 1 });
+  });
+  vi.mocked(threadEnvironment.setInteractionMode.run).mockImplementation((_registry, { input }) => {
+    stored.interactionMode = input.interactionMode;
+    return Effect.succeed({ sequence: 1 });
+  });
   vi.mocked(waitForThreadShell).mockResolvedValue(true);
   const snapshot = {
     threadId: thread.id,
@@ -145,7 +140,7 @@ it.each(["same-model", "different-model"] as const)(
     };
     const launching = deferred();
     const finishLaunch = deferred();
-    const launch = finishLaunch.promise.then(() => AsyncResult.success(queuedLaunch));
+    const launch = Effect.promise(() => finishLaunch.promise.then(() => queuedLaunch));
     vi.mocked(threadEnvironment.launch.run).mockImplementation(() => {
       launching.resolve();
       return launch;
@@ -187,11 +182,13 @@ it.each(["stop", "navigation"] as const)(
     const { input, stored, controller, launchResult } = setup();
     const launching = deferred();
     const finishLaunch = deferred();
-    vi.mocked(threadEnvironment.launch.run).mockImplementation(async () => {
-      launching.resolve();
-      await finishLaunch.promise;
-      return AsyncResult.success(launchResult);
-    });
+    vi.mocked(threadEnvironment.launch.run).mockImplementation(() =>
+      Effect.promise(async () => {
+        launching.resolve();
+        await finishLaunch.promise;
+        return launchResult;
+      }),
+    );
     const pending = prepareVoiceThread(input);
     await launching.promise;
     if (reason === "stop") controller.abort();
@@ -219,10 +216,12 @@ it.each(["metadata", "shell", "navigation"] as const)(
       needsWorktree: stage !== "metadata",
     };
     if (stage === "metadata") {
-      vi.mocked(threadEnvironment.updateMetadata.run).mockImplementation(async () => {
-        await pause();
-        return AsyncResult.success({ sequence: 1 });
-      });
+      vi.mocked(threadEnvironment.updateMetadata.run).mockImplementation(() =>
+        Effect.promise(async () => {
+          await pause();
+          return { sequence: 1 };
+        }),
+      );
     } else if (stage === "shell") {
       vi.mocked(waitForThreadShell).mockImplementation(async () => {
         await pause();

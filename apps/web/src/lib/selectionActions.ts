@@ -47,6 +47,7 @@ export function observeSelectionActions({
   element,
   getActionElement,
   restoreAfterScroll = false,
+  immediateMultiClick = false,
   touchSelection = false,
   onSelection,
   onDismiss,
@@ -54,6 +55,12 @@ export function observeSelectionActions({
   element: HTMLElement;
   getActionElement?: () => HTMLElement | null;
   restoreAfterScroll?: boolean;
+  /**
+   * Show double- and triple-click selections at once instead of waiting out the multi-click
+   * interval. Their pointer is withheld so the action anchors below the selection, clear of
+   * the spot where a following click lands.
+   */
+  immediateMultiClick?: boolean;
   touchSelection?: boolean;
   onSelection: (pointer: SelectionActionPoint | null) => void;
   onDismiss: (reason: "interaction" | "cancel") => void;
@@ -158,8 +165,9 @@ export function observeSelectionActions({
     pointerDown = false;
     if (!gestureActive) return;
     gestureActive = false;
-    pointer = { x: event.clientX, y: event.clientY };
-    schedule(event.detail >= 2 ? SELECTION_MULTI_CLICK_INTERVAL_MS : 0);
+    const multiClick = event.detail >= 2;
+    pointer = multiClick && immediateMultiClick ? null : { x: event.clientX, y: event.clientY };
+    schedule(multiClick && !immediateMultiClick ? SELECTION_MULTI_CLICK_INTERVAL_MS : 0);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (isActionTarget(event.target) && event.key !== "Escape") return;

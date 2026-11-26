@@ -1,4 +1,4 @@
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useSyncExternalStore } from "react";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { threadEnvironment } from "../state/threads";
@@ -25,10 +25,15 @@ export const voiceMode = new VoiceSession({
   audio: () => new Audio(),
   metering: createVoiceMetering,
   open: async (target, offerSdp, signal, onEvent) => {
-    const result = await threadEnvironment.voiceSession.run(appAtomRegistry, {
-      environmentId: target.environmentId,
-      input: { payload: { threadId: target.threadId, offerSdp }, signal, onEvent },
-    });
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      threadEnvironment.voiceSession,
+      {
+        environmentId: target.environmentId,
+        input: { payload: { threadId: target.threadId, offerSdp }, signal, onEvent },
+      },
+      { reportFailure: false },
+    );
     if (result._tag === "Failure" && !signal.aborted) {
       const error = squashAtomCommandFailure(result);
       throw new Error(

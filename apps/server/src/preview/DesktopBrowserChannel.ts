@@ -45,10 +45,10 @@ export class DesktopBrowserChannel extends Context.Service<
     readonly detached: Stream.Stream<DesktopTabKey>;
     readonly attached: Stream.Stream<DesktopTabKey>;
     readonly isAttached: (key: DesktopTabKey) => Effect.Effect<boolean>;
-    readonly isVisible: (key: DesktopTabKey) => boolean;
-    readonly visibilityChanged: Stream.Stream<DesktopTabKey>;
     /** Whether a desktop window draws the tab on screen, which no streamed viewer counts. */
     readonly isShown: (key: DesktopTabKey) => boolean;
+    /** Resolves true once the tab is shown, or false on timeout. */
+    readonly awaitShown: (key: DesktopTabKey, timeout: Duration.Input) => Effect.Effect<boolean>;
     /** A load failure the desktop saw, possibly before the server connected to the tab. */
     readonly loadFailure: (key: DesktopTabKey) => PreviewAutomationLoadError | undefined;
     readonly endpoint: (key: DesktopTabKey) => Effect.Effect<string, never, Scope.Scope>;
@@ -67,10 +67,9 @@ const make = Effect.gen(function* () {
   const controlFd = config.desktopBrowserControlFd;
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
   const attachedTabs = new Set<string>();
-  const visibleTabs = new Set<string>();
-  const visibilityChanged = yield* PubSub.unbounded<DesktopTabKey>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
   const shownTabs = new Map<string, boolean>();
+  const shownReports = yield* PubSub.unbounded<string>();
   const loadFailures = new Map<string, PreviewAutomationLoadError>();
   const inbound = new Map<string, Queue.Queue<string>>();
   const writeLock = yield* Semaphore.make(1);
@@ -95,9 +94,10 @@ const make = Effect.gen(function* () {
       pointer: Effect.fn("DesktopBrowserChannel.pointer")(function () {
         return Effect.void;
       }),
-      isVisible: () => false,
-      visibilityChanged: Stream.empty,
       isShown: () => false,
+      awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function () {
+        return Effect.succeed(false);
+      }),
       loadFailure: () => undefined,
     });
   }
@@ -130,17 +130,11 @@ const make = Effect.gen(function* () {
       const key = { threadId: event.threadId, tabId: event.tabId };
       const id = keyOf(key);
       switch (event.type) {
-        case "visibility":
-          if (!attachedTabs.has(id)) return Effect.void;
-          if (event.visible) visibleTabs.add(id);
-          else visibleTabs.delete(id);
-          return PubSub.publish(visibilityChanged, key);
         case "cdp": {
           const queue = inbound.get(id);
           return queue ? Queue.offer(queue, event.message).pipe(Effect.asVoid) : Effect.void;
         }
         case "attached":
-          visibleTabs.delete(id);
           attachedTabs.add(id);
           return PubSub.publish(changes, { key, attached: true });
         case "loadFailed":
@@ -152,7 +146,6 @@ const make = Effect.gen(function* () {
           return Effect.void;
         case "detached": {
           attachedTabs.delete(id);
-          visibleTabs.delete(id);
           shownTabs.delete(id);
           loadFailures.delete(id);
           const queue = inbound.get(id);
@@ -162,7 +155,7 @@ const make = Effect.gen(function* () {
         }
         case "shown":
           shownTabs.set(id, event.shown);
-          return Effect.void;
+          return event.shown ? PubSub.publish(shownReports, id) : Effect.void;
       }
     }),
     Effect.catchCause((cause) => Effect.logWarning("desktop browser channel stopped", { cause })),
@@ -237,6 +230,8 @@ const make = Effect.gen(function* () {
     return `ws://127.0.0.1:${address.port}/${secret}`;
   });
 
+  const isShown = (key: DesktopTabKey) => shownTabs.get(keyOf(key)) ?? true;
+
   return DesktopBrowserChannel.of({
     available: true,
     awaitAttached: Effect.fn("DesktopBrowserChannel.awaitAttached")(function (key, timeout) {
@@ -265,9 +260,22 @@ const make = Effect.gen(function* () {
     isAttached: Effect.fn("DesktopBrowserChannel.isAttached")(function (key) {
       return Effect.sync(() => attachedTabs.has(keyOf(key)));
     }),
-    isVisible: (key) => visibleTabs.has(keyOf(key)),
-    visibilityChanged: Stream.fromPubSub(visibilityChanged),
-    isShown: (key) => shownTabs.get(keyOf(key)) ?? true,
+    isShown,
+    awaitShown: Effect.fn("DesktopBrowserChannel.awaitShown")(function (key, timeout) {
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(shownReports);
+          if (isShown(key)) return true;
+          return yield* Stream.fromSubscription(subscription).pipe(
+            Stream.filter((id) => id === keyOf(key)),
+            Stream.runHead,
+            Effect.map(Option.isSome),
+            Effect.timeoutOption(timeout),
+            Effect.map((result) => Option.getOrElse(result, () => false)),
+          );
+        }),
+      );
+    }),
     loadFailure: (key) => loadFailures.get(keyOf(key)),
     endpoint,
     turn: Effect.fn("DesktopBrowserChannel.turn")(function (threadId, active) {
