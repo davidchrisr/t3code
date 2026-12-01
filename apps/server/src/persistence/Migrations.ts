@@ -130,7 +130,10 @@ import Migration0116 from "./Migrations/116_ForkHistoryMembership.ts";
 import Migration0117 from "./Migrations/117_WorkflowMailSender.ts";
 import Migration0118 from "./Migrations/118_WorkflowPools.ts";
 import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
-import Migration0120 from "./Migrations/120_ComposerStorage.ts";
+import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
+import Migration0121 from "./Migrations/121_AgentFeedbackErrorCode.ts";
+import Migration0122 from "./Migrations/122_WorkflowOpenedRunReceipts.ts";
+import Migration0123 from "./Migrations/123_ComposerStorage.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -253,7 +256,10 @@ const migrationEntries = [
   [117, "WorkflowMailSender", Migration0117],
   [118, "WorkflowPools", Migration0118],
   [119, "WorkflowRunSubject", Migration0119],
-  [120, "ComposerStorage", Migration0120],
+  [120, "PeerLinkReachabilityErrors", Migration0120],
+  [121, "AgentFeedbackErrorCode", Migration0121],
+  [122, "WorkflowOpenedRunReceipts", Migration0122],
+  [123, "ComposerStorage", Migration0123],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -270,6 +276,7 @@ const makeMigrationLoader = (throughId?: number) =>
 const FIRST_V2_MIGRATION_ID = 55;
 const LEGACY_COMPOSER_STORAGE_ID = 83;
 const LEGACY_COMPOSER_STORAGE_LAST_ID = 89;
+const PREVIOUS_COMPOSER_STORAGE_ID = 120;
 
 type MigrationRecord = { readonly id: number; readonly name: string };
 
@@ -277,7 +284,16 @@ export function reconciledComposerStorageHistory(
   recorded: ReadonlyArray<MigrationRecord>,
 ): ReadonlyArray<MigrationRecord> {
   const legacy = recorded.find(({ id }) => id === LEGACY_COMPOSER_STORAGE_ID);
-  if (legacy?.name !== "ComposerStorage") return recorded;
+  if (legacy?.name !== "ComposerStorage") {
+    const previous = recorded.at(-1);
+    if (previous?.id !== PREVIOUS_COMPOSER_STORAGE_ID || previous.name !== "ComposerStorage")
+      return recorded;
+    const normalized = recorded.slice(0, -1);
+    return normalized.at(-1)?.id === PREVIOUS_COMPOSER_STORAGE_ID - 1 &&
+      skippedV2Migrations(normalized).length === 0
+      ? normalized
+      : recorded;
+  }
 
   if (recorded.some(({ id }) => id > LEGACY_COMPOSER_STORAGE_LAST_ID)) return recorded;
   const normalized = recorded.flatMap((row) => {
@@ -316,17 +332,28 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
   `;
   if (tables.length === 0) return;
   const readHistory = sql<MigrationRecord>`SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id`;
+  const reconcile = (history: ReadonlyArray<MigrationRecord>) => {
+    const firstPossibleChange = history.some(
+      ({ id, name }) => id === LEGACY_COMPOSER_STORAGE_ID && name === "ComposerStorage",
+    )
+      ? LEGACY_COMPOSER_STORAGE_ID
+      : PREVIOUS_COMPOSER_STORAGE_ID;
+    return throughId === undefined || throughId >= firstPossibleChange
+      ? reconciledComposerStorageHistory(history)
+      : history;
+  };
   let recorded = yield* readHistory;
-  if (
-    (throughId === undefined || throughId >= LEGACY_COMPOSER_STORAGE_ID) &&
-    reconciledComposerStorageHistory(recorded) !== recorded
-  ) {
+  if (reconcile(recorded) !== recorded) {
     recorded = yield* sql.withTransaction(
       Effect.gen(function* () {
         const current = yield* readHistory;
-        const normalized = reconciledComposerStorageHistory(current);
+        const normalized = reconcile(current);
         if (normalized === current) return current;
 
+        if (current.at(-1)?.id === PREVIOUS_COMPOSER_STORAGE_ID) {
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${PREVIOUS_COMPOSER_STORAGE_ID}`;
+          return normalized;
+        }
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${LEGACY_COMPOSER_STORAGE_ID}`;
         for (const { id } of normalized) {
           if (id < LEGACY_COMPOSER_STORAGE_ID) continue;

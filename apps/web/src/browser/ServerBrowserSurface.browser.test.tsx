@@ -104,11 +104,35 @@ async function renderSurface(controller: PreviewStreamControl["controller"] = "y
   );
   mocks.send.mockClear();
   const input = screen.container.querySelector("textarea")!;
-  return Object.assign(stack.move(), { canvas, input });
+  return Object.assign(stack.move(), { canvas, input, screen });
 }
 
 const keys = () =>
   mocks.send.mock.calls.map(([input]) => input).filter((input) => input.type === "key");
+
+it("moves browser keyboard focus to the HTTP sign-in prompt", async () => {
+  setup();
+  await using surface = await renderSurface("you");
+  const { screen, input } = surface;
+  input.focus();
+  const handlers = mocks.connect.mock.lastCall![1];
+  await act(() =>
+    handlers.onControl?.({
+      canOperate: true,
+      controller: "you",
+      generation: 1,
+      dialog: {
+        type: "auth",
+        message: "Sign in to the preview",
+        defaultValue: "",
+        authChallengeId: "test-challenge",
+      },
+    }),
+  );
+  await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveFocus();
+  await userEvent.keyboard("tester");
+  expect(keys()).toEqual([]);
+});
 
 describe("ServerBrowserSurface clipboard commands", () => {
   it("sends a native Copy or Cut menu command to the page once", async () => {

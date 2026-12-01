@@ -71,10 +71,12 @@ export function parseAssistantCitationHref(href: string): AssistantCitation | nu
   }
   try {
     const url = new URL(href);
-    const parts = url.pathname.slice(1).split("/");
+    // URL canonicalizes "." and ".." path segments, which are valid IDs.
+    const [version, ...parts] = href.slice(CITATION_HREF_PREFIX.length).split("?", 1)[0]!.split("/");
     if (
       url.protocol !== CITATION_PROTOCOL ||
       !["v1", "v2"].includes(url.hostname) ||
+      version !== url.hostname ||
       parts.length !== 3 ||
       url.username ||
       url.password ||

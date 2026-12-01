@@ -17,7 +17,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import ComposerStorage from "./Migrations/120_ComposerStorage.ts";
+import ComposerStorage from "./Migrations/123_ComposerStorage.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -40,17 +40,18 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each([82, 85, 88])(
+  it.effect.each([82, 85, 88, 119])(
     "upgrades a fork database with composer storage and migrations through %s",
     (throughId) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* runMigrations({ toMigrationInclusive: throughId });
         yield* ComposerStorage;
-        for (let id = throughId; id >= 83; id--) {
+        const composerStorageId = throughId === 119 ? 120 : 83;
+        for (let id = throughId; id >= composerStorageId; id--) {
           yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id + 1} WHERE migration_id = ${id}`;
         }
-        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (83, 'ComposerStorage')`;
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId}, 'ComposerStorage')`;
         yield* sql`INSERT INTO auth_sessions (session_id, subject, method, issued_at, expires_at, scopes)
           VALUES ('session', 'owner', 'browser-session-cookie', '2020-01-01', '2099-01-01', '[]')`;
         yield* sql`INSERT INTO composer_storage_entries (

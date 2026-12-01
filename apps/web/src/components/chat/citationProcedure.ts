@@ -25,7 +25,7 @@ export function isCitedEntry(entry: TimelineEntry | MessagesTimelineRow, source:
   return source.kind === "html-render"
     ? entry.kind === "html-render" && entry.htmlRender.attachmentId === source.id
     : (entry.kind === "message" && entry.message.id === source.id) ||
-      (entry.kind === "sent-message" && entry.id === source.id);
+        (entry.kind === "sent-message" && entry.id === source.id);
 }
 
 /** Whether the cited response is in the loaded history, after paging toward it. */
@@ -157,18 +157,20 @@ export function citedThreadSnapshot(input: {
   // Older pages merge into the visible turn items, not the message list.
   const item = input.thread.projection.visibleTurnItems.find(({ item }) =>
     input.source.kind === "html-render"
-      ? item.type === "dynamic_tool" && item.status === "completed" &&
-        htmlRenderFromToolItem(item)?.attachmentId === input.source.id
-      : (((item.type === "assistant_message" || item.type === "user_message") &&
-        item.messageId === input.source.id) ||
-      (item.type === "dynamic_tool" &&
-        item.id === input.source.id &&
+      ? item.type === "dynamic_tool" &&
         item.status === "completed" &&
-        sentMessageFromToolItem(item) !== undefined)),
+        htmlRenderFromToolItem(item)?.attachmentId === input.source.id
+      : ((item.type === "assistant_message" || item.type === "user_message") &&
+          item.messageId === input.source.id) ||
+        (item.type === "dynamic_tool" &&
+          item.id === input.source.id &&
+          item.status === "completed" &&
+          sentMessageFromToolItem(item) !== undefined),
   )?.item;
   return {
     message: item === undefined ? null : item.type === "user_message" ? "other" : "assistant",
-    hasMoreHistory: input.history.hasMoreHistory,
+    // A message the thread lacks can also sit in a gap a jump left.
+    hasMoreHistory: input.history.hasMoreHistory || (input.history.gaps?.length ?? 0) > 0,
   };
 }
 
@@ -241,6 +243,7 @@ const citedHistoryAtom = Atom.family(
               environmentId,
               input: {
                 threadId,
+                detach: true,
                 ...(source.kind === "message" ? { throughEntryId: source.id } : {}),
               },
             },

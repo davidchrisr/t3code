@@ -21,6 +21,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
 import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-memory-limit.ts";
+import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
 
@@ -100,7 +101,7 @@ type DevMode = keyof typeof MODE_ARGS;
 type PortAvailabilityCheck<R = never> = (
   port: number,
   role?: "server" | "web",
-) => Effect.Effect<boolean, never, R>;
+) => Effect.Effect<boolean, NetService.NetListenError, R>;
 
 const DEV_RUNNER_MODES = Object.keys(MODE_ARGS) as Array<DevMode>;
 
@@ -330,9 +331,11 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  // Explicit homes use userdata. An implicit home leaves development state in dev.
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  const isLiveHome =
+    resolvedBaseDir === path.join(homeDirectory, ".t3fork") ||
+    resolvedBaseDir === path.join(homeDirectory, ".t3");
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3FORK_HOME = resolvedBaseDir;
   } else {
@@ -432,11 +435,11 @@ function portPairForOffset(offset: number): {
 }
 
 export const checkPortAvailabilityOnHosts = Effect.fn("dev-runner.checkPortAvailabilityOnHosts")(
-  function* <R>(
+  function* <E, R>(
     port: number,
     hosts: ReadonlyArray<string>,
-    canListenOnHost: (port: number, host: string) => Effect.Effect<boolean, never, R>,
-  ): Effect.fn.Return<boolean, never, R> {
+    canListenOnHost: (port: number, host: string) => Effect.Effect<boolean, E, R>,
+  ): Effect.fn.Return<boolean, E, R> {
     for (const host of hosts) {
       if (!(yield* canListenOnHost(port, host))) {
         return false;
@@ -455,6 +458,25 @@ export function devPortProbeHosts(configuredHost: string | undefined): ReadonlyA
   return [...DEV_PORT_PROBE_HOSTS, host];
 }
 
+// Windows reserves port ranges (Hyper-V, WSL, Docker), so one port can be denied while binding
+// still works.
+const probePortSkippingReserved = (
+  net: NetService.NetServiceShape,
+  port: number,
+  host: string,
+): Effect.Effect<boolean, NetService.NetListenError> =>
+  net.probeListenOnHost(port, host).pipe(
+    Effect.catchTags({
+      NetListenError: (error) =>
+        error.code === "EACCES" || error.code === "EPERM"
+          ? net.probeListenOnHost(0, host).pipe(
+              Effect.as(false),
+              Effect.mapError(() => error),
+            )
+          : Effect.fail(error),
+    }),
+  );
+
 const makeDefaultCheckPortAvailability =
   (configuredHost: string | undefined): PortAvailabilityCheck<NetService.NetService> =>
   (port, role) =>
@@ -462,7 +484,7 @@ const makeDefaultCheckPortAvailability =
       const net = yield* NetService.NetService;
       const hosts = role === "web" ? DEV_PORT_PROBE_HOSTS : devPortProbeHosts(configuredHost);
       return yield* checkPortAvailabilityOnHosts(port, hosts, (candidatePort, host) =>
-        net.canListenOnHost(candidatePort, host),
+        probePortSkippingReserved(net, candidatePort, host),
       );
     });
 
@@ -482,7 +504,11 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
   requireServerPort,
   requireWebPort,
   checkPortAvailability,
-}: FindFirstAvailableOffsetInput<R>): Effect.fn.Return<number, DevRunnerPortExhaustedError, R> {
+}: FindFirstAvailableOffsetInput<R>): Effect.fn.Return<
+  number,
+  DevRunnerPortExhaustedError | NetService.NetListenError,
+  R
+> {
   const checkPort = (checkPortAvailability ??
     defaultCheckPortAvailability) as PortAvailabilityCheck<R>;
 
@@ -503,7 +529,7 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
       continue;
     }
 
-    const checks: Array<Effect.Effect<boolean, never, R>> = [];
+    const checks: Array<Effect.Effect<boolean, NetService.NetListenError, R>> = [];
     if (requireServerPort) {
       checks.push(checkPort(serverPort, "server"));
     }
@@ -549,7 +575,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
   { readonly serverOffset: number; readonly webOffset: number },
-  DevRunnerPortExhaustedError,
+  DevRunnerPortExhaustedError | NetService.NetListenError,
   R
 > {
   const checkPort = (checkPortAvailability ??
@@ -818,6 +844,15 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   // surprising side effect from a command documented as inert.
   if (input.dryRun) {
     return;
+  }
+
+  // Same state directory as the server's deriveServerPaths, so `dev:web` (no server) skips it.
+  if (input.mode !== "dev:web") {
+    const path = yield* Path.Path;
+    yield* acquireDevRunnerLock(
+      path.join(baseDir, env.T3FORK_HOME === undefined ? "dev" : "userdata"),
+      `pid ${String(process.pid)}, ${input.mode}, server port ${String(env.T3FORK_PORT)}, web port ${String(env.PORT)}`,
+    );
   }
 
   const sharedWebPort = BASE_WEB_PORT + webOffset;

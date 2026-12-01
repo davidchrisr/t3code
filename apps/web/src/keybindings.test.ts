@@ -791,6 +791,19 @@ describe("resolveShortcutCommand", () => {
     );
   });
 
+  it("maximizes the right panel with mod+alt+f by default", () => {
+    const mac = event({ key: "ƒ", code: "KeyF", metaKey: true, altKey: true });
+    const linux = event({ key: "f", code: "KeyF", ctrlKey: true, altKey: true });
+    assert.strictEqual(
+      resolveShortcutCommand(mac, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "MacIntel" }),
+      "rightPanel.toggleMaximized",
+    );
+    assert.strictEqual(
+      resolveShortcutCommand(linux, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "Linux" }),
+      "rightPanel.toggleMaximized",
+    );
+  });
+
   it("uses terminal cycling shortcuts without changing bracket history shortcuts", () => {
     const back = event({ key: "[", code: "BracketLeft", metaKey: true });
     const forward = event({ key: "]", code: "BracketRight", ctrlKey: true });

@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useNavigate, useRouter, type AnyRouter } from "@tanstack/react-router";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -441,9 +440,7 @@ function RecentThreadShortcut() {
     keybindings,
     terminalOpen,
     navigateToThread: (ref) => {
-      const selection = useThreadSelectionStore.getState();
-      selection.clearSelection();
-      selection.setAnchor(scopedThreadKey(ref));
+      useThreadSelectionStore.getState().clearSelection();
       if (isMobile) setOpenMobile(false);
       return navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
     },
