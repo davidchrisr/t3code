@@ -25,9 +25,8 @@ import {
 import symbolsFontUrl from "./fonts/SymbolsNerdFontMono-Regular.woff2?url";
 import { isMonospaceFamily } from "../../appearanceFonts";
 import { observeResize } from "../../lib/observeResize";
-import { msg } from "gt-react";
+import { msg, onCurrentMessagesChange } from "gt-react";
 import { m } from "../../i18n/messages";
-import { subscribeI18n } from "../../i18n/runtime";
 import { ghosttyKeyForCode, ghosttyKeyForEvent } from "./keyCodes";
 import {
   namedClipboardTarget,
@@ -146,7 +145,7 @@ function shouldBlinkTerminalCursor(state: {
   return state.focused && state.cursorBlinking && state.cursorVisible && !state.reducedMotion;
 }
 
-export function terminalContentOriginY(
+function terminalContentOriginY(
   mountHeight: number,
   padding: number,
   rows: number,
@@ -275,6 +274,7 @@ export function terminalLinkAtPositionWithRange(
   rows: GhosttySnapshot["rowData"],
   rowIndex: number,
   column: number,
+  folder?: string,
 ): TerminalLinkWithRange | null {
   const wrappedLine = collectWrappedTerminalLinkLine(rowIndex + 1, (index) => {
     const row = rows[index];
@@ -323,7 +323,7 @@ export function terminalLinkAtPositionWithRange(
       },
     };
   };
-  for (const match of extractTerminalLinks(wrappedLine.text)) {
+  for (const match of extractTerminalLinks(wrappedLine.text, folder)) {
     if (offset >= match.start && offset < match.end) {
       if (match.end === wrappedLine.text.length && continuesBelowViewport) return null;
       const range = rangeOf(match.start, match.end);
@@ -350,14 +350,14 @@ export function isTerminalCopyShortcut(
 ) {
   const keys = resolveEventKeys(event);
   if (keys.has("insert") && !isMacPlatform(platform)) {
-    return event.ctrlKey && !event.shiftKey && !event.metaKey;
+    return event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
   }
   if (!keys.has("c")) return false;
   return isMacPlatform(platform) ? event.metaKey : event.ctrlKey;
 }
 
 /** Primes native and Electron menu copy from the focused textarea; canvas has no DOM selection. */
-export function primeTerminalCopyInput(
+function primeTerminalCopyInput(
   input: Pick<HTMLTextAreaElement, "value" | "select">,
   selection: string,
 ): void {
@@ -366,7 +366,7 @@ export function primeTerminalCopyInput(
   input.select();
 }
 
-export function clearPrimedTerminalCopyInput(
+function clearPrimedTerminalCopyInput(
   input: Pick<HTMLTextAreaElement, "value">,
   primedSelection: string,
 ): void {
@@ -415,7 +415,7 @@ function encodedKeyCode(event: Pick<KeyboardEvent, "code" | "key">) {
   return ghosttyKeyForEvent(event) === ghosttyKeyForCode("Backspace") ? "Backspace" : event.code;
 }
 
-export function isTerminalCompositionKey(
+function isTerminalCompositionKey(
   event: Pick<KeyboardEvent, "isComposing" | "key" | "keyCode">,
   composing: boolean,
 ): boolean {
@@ -489,11 +489,7 @@ export function terminalWheelDeltaRows(
 const SELECTION_AUTOSCROLL_RAMP_PX = 50;
 const SELECTION_AUTOSCROLL_MAX_ROWS = 15;
 
-export function terminalSelectionAutoscrollRows(
-  clientY: number,
-  top: number,
-  bottom: number,
-): number {
+function terminalSelectionAutoscrollRows(clientY: number, top: number, bottom: number): number {
   const distance = clientY < top ? clientY - top : clientY > bottom ? clientY - bottom : 0;
   if (distance === 0) return 0;
   const ramp = Math.max(-1, Math.min(1, distance / SELECTION_AUTOSCROLL_RAMP_PX));
@@ -577,6 +573,8 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onLinkActivate: (text: string, event: MouseEvent) => void;
   readonly canActivateLink?: (text: string) => boolean;
   readonly validateLink?: (text: string) => Promise<boolean>;
+  /** The terminal's working folder: an unquoted path under it may hold the folder's spaces. */
+  readonly linkFolder?: string;
   /**
    * Reports hovered candidates once their rendered text is stable for 250 ms; null cancels.
    * `fallbackText` is the candidate's shorter reading, used when `text` is no file.
@@ -828,7 +826,7 @@ export class GhosttyTerminalSurface {
     if (!context) throw new Error("Canvas 2D is unavailable");
     context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const stopObservingI18n = subscribeI18n(updateAccessibleNames);
+    const stopObservingI18n = onCurrentMessagesChange(updateAccessibleNames);
     try {
       const fontSize = terminalFontSize(options.font?.size);
       try {
@@ -2431,6 +2429,7 @@ export class GhosttyTerminalSurface {
     this.canvas.addEventListener("mousedown", this.onMouseDown);
     this.canvas.addEventListener("mouseup", this.onMouseUp);
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
+    this.scrollbar.addEventListener("wheel", this.onWheel, { passive: false });
     this.scrollbar.addEventListener("pointerdown", this.onScrollbarPointerDown);
     this.scrollbar.addEventListener("pointermove", this.onScrollbarPointerMove);
     this.scrollbar.addEventListener("pointerup", this.onScrollbarPointerUp);
@@ -2472,6 +2471,7 @@ export class GhosttyTerminalSurface {
     this.canvas.removeEventListener("mousedown", this.onMouseDown);
     this.canvas.removeEventListener("mouseup", this.onMouseUp);
     this.canvas.removeEventListener("contextmenu", this.onContextMenu);
+    this.scrollbar.removeEventListener("wheel", this.onWheel);
     this.scrollbar.removeEventListener("pointerdown", this.onScrollbarPointerDown);
     this.scrollbar.removeEventListener("pointermove", this.onScrollbarPointerMove);
     this.scrollbar.removeEventListener("pointerup", this.onScrollbarPointerUp);
@@ -2820,7 +2820,12 @@ export class GhosttyTerminalSurface {
         range: { start, end },
       };
     }
-    return terminalLinkAtPositionWithRange(this.snapshot.rowData, cell.y, cell.x);
+    return terminalLinkAtPositionWithRange(
+      this.snapshot.rowData,
+      cell.y,
+      cell.x,
+      this.options.linkFolder,
+    );
   }
 
   private sendMouse(action: TerminalMouseAction, button: number | null, event: MouseEvent): void {

@@ -2,6 +2,7 @@ import type {
   createPreviewStreamClient,
   createPreviewFramePainter,
   PreviewStreamControl,
+  PreviewStreamInput,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   painter: vi.fn<typeof createPreviewFramePainter>(),
   send: vi.fn<ReturnType<typeof createPreviewStreamClient>["send"]>(),
   stop: vi.fn(),
+  setPaused: vi.fn<(paused: boolean) => void>(),
 }));
 
 vi.mock(import("@t3tools/client-runtime/preview/server-browser-stream"), async (original) => ({
@@ -35,9 +37,10 @@ vi.mock(import("~/state/previewStream"), () => ({
 }));
 
 function setup() {
-  mocks.connect.mockReset().mockReturnValue({ send: mocks.send, stop: mocks.stop });
+  mocks.connect.mockReset().mockReturnValue({ send: mocks.send, stop: mocks.stop, setPaused: mocks.setPaused });
   mocks.send.mockReset().mockReturnValue(true);
   mocks.stop.mockReset();
+  mocks.setPaused.mockReset();
   mocks.painter.mockReset().mockImplementation((_canvas, onPainted) => ({
     paint: () => onPainted?.(),
     stop: () => undefined,
@@ -309,5 +312,318 @@ describe("ServerBrowserSurface frames", () => {
 
     await act(() => mocks.painter.mock.lastCall?.[1]?.());
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("pauses frame streaming while document.hidden is true without detaching the viewer", async () => {
+    setup();
+    let hidden = false;
+    using _hidden = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    const onNoFrames = vi.fn();
+    const container = document.createElement("div");
+    container.style.cssText = "width: 400px; height: 300px; display: flex;";
+    await using _screen = await render(
+      <ServerBrowserSurface
+        environmentId={EnvironmentId.make("environment-hidden")}
+        threadId="thread-hidden"
+        tabId="tab-hidden"
+        visible
+        followSize={false}
+        onNoFrames={onNoFrames}
+        className="flex-1"
+      />,
+      { container },
+    );
+    await vi.waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(1));
+    expect(mocks.connect.mock.calls[0]?.[0]).toMatchObject({ paused: false });
+    expect(mocks.stop).not.toHaveBeenCalled();
+
+    using _timers = fakeTimers();
+    const handlers = mocks.connect.mock.calls.at(-1)![1];
+    await act(() => handlers.onConnectedChange(true));
+
+    hidden = true;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mocks.stop).not.toHaveBeenCalled();
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(true);
+
+    // Pausing while hidden must not report stalled frames.
+    await act(() => vi.advanceTimersByTime(15_000));
+    expect(onNoFrames).not.toHaveBeenCalled();
+
+    hidden = false;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(false);
+
+    // Once resumed without a painted frame, the no-frame timeout arms again.
+    await act(() => vi.advanceTimersByTime(10_000));
+    expect(onNoFrames).toHaveBeenCalledOnce();
+  });
+
+  it("releases held mouse buttons and keys before pausing when document becomes hidden", async () => {
+    setup();
+    let hidden = false;
+    using _hidden = vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+    await using surface = await renderSurface("you");
+    const { input, canvas } = surface;
+    canvas.width = 400;
+    canvas.height = 300;
+    // Synthetic pointers have no active pointer id to capture.
+    canvas.setPointerCapture = () => undefined;
+    const handlers = mocks.connect.mock.calls.at(-1)![1];
+    await act(() => {
+      mocks.painter.mock.lastCall?.[1]?.();
+      handlers.onViewport({ width: 400, height: 300 });
+    });
+
+    const rect = canvas.getBoundingClientRect();
+    const startX = rect.left + rect.width / 2;
+    const startY = rect.top + rect.height / 2;
+    const dragX = startX + 20;
+    const dragY = startY + 10;
+
+    let sentAtPause: PreviewStreamInput[] = [];
+    mocks.setPaused.mockImplementation((paused) => {
+      if (paused) sentAtPause = mocks.send.mock.calls.map(([entry]) => entry);
+    });
+
+    canvas.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        buttons: 1,
+        clientX: startX,
+        clientY: startY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent("pointermove", {
+        buttons: 1,
+        clientX: dragX,
+        clientY: dragY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Shift",
+        code: "ShiftLeft",
+        keyCode: 16,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+
+    const downEvent = mocks.send.mock.calls.map(([entry]) => entry).find(
+      (entry): entry is Extract<PreviewStreamInput, { type: "mouse" }> =>
+        entry.type === "mouse" && entry.action === "down",
+    );
+    expect(downEvent).toMatchObject({ type: "mouse", action: "down", button: "left", buttons: 1 });
+
+    hidden = true;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(mocks.setPaused).toHaveBeenLastCalledWith(true);
+    expect(mocks.send.mock.calls.map(([entry]) => entry)).toEqual(sentAtPause);
+    const moveIndex = sentAtPause.findIndex(
+      (entry) => entry.type === "mouse" && entry.action === "move",
+    );
+    const moveBeforePause = sentAtPause[moveIndex] as
+      | Extract<PreviewStreamInput, { type: "mouse" }>
+      | undefined;
+    expect(moveBeforePause).toBeDefined();
+    expect(moveBeforePause?.x).not.toBe(downEvent?.x);
+    const mouseUpIndex = sentAtPause.findIndex(
+      (entry) =>
+        entry.type === "mouse" &&
+        entry.action === "up" &&
+        entry.x === moveBeforePause?.x &&
+        entry.y === moveBeforePause?.y &&
+        entry.button === "left" &&
+        entry.buttons === 0 &&
+        entry.clickCount === 1 &&
+        entry.modifiers === 0,
+    );
+    expect(mouseUpIndex).toBeGreaterThan(moveIndex);
+    expect(sentAtPause.filter((entry) => entry.type === "key" && entry.action === "up")).toEqual([
+      {
+        type: "key",
+        action: "up",
+        key: "Shift",
+        code: "ShiftLeft",
+        keyCode: 16,
+        modifiers: 0,
+      },
+    ]);
+
+    // Returning and releasing the physical button after hiding must not emit a duplicate mouse-up.
+    mocks.send.mockClear();
+    hidden = false;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    canvas.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 0,
+        buttons: 0,
+        clientX: dragX,
+        clientY: dragY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    expect(mocks.send.mock.calls.map(([entry]) => entry)).toEqual([]);
+
+    // Chorded presses release every held button before pausing.
+    sentAtPause = [];
+    canvas.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        buttons: 1,
+        clientX: startX,
+        clientY: startY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    canvas.dispatchEvent(
+      new PointerEvent("pointermove", {
+        buttons: 3,
+        clientX: dragX,
+        clientY: dragY,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    hidden = true;
+    await act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(mocks.send.mock.calls.map(([entry]) => entry)).toEqual(sentAtPause);
+    expect(sentAtPause.filter((entry) => entry.type === "mouse" && entry.action === "up")).toEqual([
+      {
+        type: "mouse",
+        action: "up",
+        x: moveBeforePause!.x,
+        y: moveBeforePause!.y,
+        button: "left",
+        buttons: 2,
+        clickCount: 1,
+        modifiers: 0,
+      },
+      {
+        type: "mouse",
+        action: "up",
+        x: moveBeforePause!.x,
+        y: moveBeforePause!.y,
+        button: "right",
+        buttons: 0,
+        clickCount: 1,
+        modifiers: 0,
+      },
+    ]);
+  });
+
+  it("retains dialog drafts across reconnects only when the dialog instance ID matches", async () => {
+    setup();
+    const { screen } = await renderSurface("you");
+    await using _screen = screen;
+
+    const authDialog = {
+      dialogId: "dialog-auth-1",
+      type: "auth",
+      message: "Sign in to preview",
+      defaultValue: "",
+      authChallengeId: "auth-1",
+    };
+    const emitControl = async (dialog: PreviewStreamControl["dialog"]) => {
+      const handlers = mocks.connect.mock.calls.at(-1)![1];
+      await act(() =>
+        handlers.onControl?.({ canOperate: true, controller: "you", generation: 1, dialog }),
+      );
+    };
+    const reconnect = async () => {
+      const handlers = mocks.connect.mock.calls.at(-1)![1];
+      await act(() => handlers.onConnectedChange(false));
+      await act(() => handlers.onConnectedChange(true));
+    };
+
+    await emitControl(authDialog);
+    await userEvent.fill(screen.getByRole("textbox", { name: "Username" }), "alice");
+    await userEvent.fill(screen.getByLabelText("Password"), "s3cr3t");
+
+    // Reconnecting while the same auth challenge is still open keeps the draft.
+    await reconnect();
+    await emitControl(authDialog);
+    await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("alice");
+    await expect.element(screen.getByLabelText("Password")).toHaveValue("s3cr3t");
+
+    // A different auth challenge resets both username and password.
+    await emitControl({ ...authDialog, dialogId: "dialog-auth-2", authChallengeId: "auth-2" });
+    await expect.element(screen.getByRole("textbox", { name: "Username" })).toHaveValue("");
+    await expect.element(screen.getByLabelText("Password")).toHaveValue("");
+
+    // JS prompt drafts survive reconnects only for the same dialogId.
+    const promptDialog = {
+      dialogId: "dialog-prompt-1",
+      type: "prompt",
+      message: "Enter token",
+      defaultValue: "initial",
+    };
+    await emitControl(promptDialog);
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("initial");
+    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "draft-token");
+
+    await reconnect();
+    await emitControl(promptDialog);
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("draft-token");
+
+    // A second prompt with identical message/defaultValue but a new dialogId must NOT inherit the old draft.
+    await reconnect();
+    await emitControl({ ...promptDialog, dialogId: "dialog-prompt-2" });
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("initial");
+
+    // A prompt without a dialog instance ID never inherits an earlier draft across reconnects,
+    // but keeps its draft when control state re-emits on the same connection for an older server.
+    const legacyPrompt = { type: "prompt", message: "Enter token", defaultValue: "initial" };
+    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "draft-two");
+    await reconnect();
+    await emitControl(legacyPrompt);
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("initial");
+
+    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "legacy-draft");
+    await emitControl(legacyPrompt);
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("legacy-draft");
+
+    await emitControl({ type: "prompt", message: "Enter backup code", defaultValue: "other" });
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("other");
+
+    await userEvent.fill(screen.getByRole("textbox", { name: "Dialog response" }), "other-draft");
+    await reconnect();
+    await emitControl({ type: "prompt", message: "Enter backup code", defaultValue: "other" });
+    await expect
+      .element(screen.getByRole("textbox", { name: "Dialog response" }))
+      .toHaveValue("other");
   });
 });

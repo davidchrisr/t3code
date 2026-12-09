@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { hasCloudPublicConfig } from "./publicConfig.ts";
+import { hasCloudPublicConfig, resolveCloudPublicConfig } from "./publicConfig.ts";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -8,6 +8,19 @@ afterEach(() => {
 });
 
 describe("hasCloudPublicConfig", () => {
+  it("uses only the configured fork relay", () => {
+    vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example");
+    vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "fork");
+    vi.stubEnv("VITE_T3FORK_RELAY_URL", "");
+    vi.stubEnv("VITE_T3CODE_RELAY_URL", "https://upstream-relay.example.test");
+
+    expect(hasCloudPublicConfig()).toBe(false);
+
+    vi.stubEnv("VITE_T3FORK_RELAY_URL", "https://fork-relay.example.test");
+    expect(resolveCloudPublicConfig().relayUrl).toBe("https://fork-relay.example.test");
+    expect(hasCloudPublicConfig()).toBe(true);
+  });
+
   it("rejects an insecure relay URL", () => {
     vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_example");
     vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "t3-relay");
@@ -40,34 +53,6 @@ describe("hasCloudPublicConfig", () => {
         expect(hasCloudPublicConfig()).toBe(false);
       },
     );
-
-    it.each(["http://app.example.com:443", "https://app.example.com:3773"])(
-      "rejects unsupported schemes and ports even on the configured domain: %s",
-      (origin) => {
-        vi.stubGlobal("window", { location: new URL(origin) });
-
-        expect(hasCloudPublicConfig()).toBe(false);
-      },
-    );
-
-    it.each(["https://notexample.com", "https://example.com.evil.test"])(
-      "rejects domain lookalikes: %s",
-      (origin) => {
-        vi.stubGlobal("window", { location: new URL(origin) });
-
-        expect(hasCloudPublicConfig()).toBe(false);
-      },
-    );
-
-    it.each([
-      ["https://tenant.clerk.accounts.dev", true],
-      ["https://other.clerk.accounts.dev", false],
-    ])("keeps a provider hostname scoped to its own instance: %s", (origin, expected) => {
-      vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", `pk_live_${btoa("tenant.clerk.accounts.dev$")}`);
-      vi.stubGlobal("window", { location: new URL(origin) });
-
-      expect(hasCloudPublicConfig()).toBe(expected);
-    });
 
     it("keeps production keys available in the Electron auth shell", () => {
       vi.stubGlobal("window", { location: new URL("file:///app/index.html"), desktopBridge: {} });

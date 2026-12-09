@@ -9,7 +9,7 @@ import type { ResolvedKeybindingsConfig, ScopedThreadRef } from "@t3tools/contra
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { filterSidebarV2VisibleThreads } from "../components/Sidebar.logic";
+import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
 import { resolveShortcutCommand } from "../keybindings";
 import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
@@ -40,7 +40,7 @@ export function useRecentThreadShortcuts(input: {
   }, [currentKey, cycle]);
 
   const advance = useEffectEvent(() => {
-    const recentThreads = filterSidebarV2VisibleThreads(input.threads, null, delegatedUnderParent)
+    const recentThreads = filterVisibleThreadListThreads(input.threads, { delegatedUnderParent })
       .filter((thread) => thread.deletedAt === null)
       .map((thread) => ({
         thread,

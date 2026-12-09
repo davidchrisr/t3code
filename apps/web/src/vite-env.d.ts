@@ -11,6 +11,7 @@ interface ImportMetaEnv {
   readonly VITE_CLERK_PUBLISHABLE_KEY: string;
   readonly VITE_CLERK_JWT_TEMPLATE: string;
   readonly VITE_CLERK_CLI_OAUTH_CLIENT_ID: string;
+  readonly VITE_T3FORK_RELAY_URL: string;
   readonly T3FORK_DESKTOP_UPDATE_REPOSITORY: string;
   readonly T3FORK_FEATURE_SECRETS: string;
   readonly APP_VERSION: string;

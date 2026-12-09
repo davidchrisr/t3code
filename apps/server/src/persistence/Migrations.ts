@@ -133,7 +133,18 @@ import Migration0119 from "./Migrations/119_WorkflowRunSubject.ts";
 import Migration0120 from "./Migrations/120_PeerLinkReachabilityErrors.ts";
 import Migration0121 from "./Migrations/121_AgentFeedbackErrorCode.ts";
 import Migration0122 from "./Migrations/122_WorkflowOpenedRunReceipts.ts";
-import Migration0123 from "./Migrations/123_ComposerStorage.ts";
+import Migration0123 from "./Migrations/123_WorkflowRunTagIndex.ts";
+import Migration0124 from "./Migrations/124_PullRequestThreadIndex.ts";
+import Migration0125 from "./Migrations/125_WorkflowRunReferenceLookup.ts";
+import Migration0126 from "./Migrations/126_ScheduledTaskPendingOutcome.ts";
+import Migration0127 from "./Migrations/127_ScheduledRunPromptIndex.ts";
+import Migration0128 from "./Migrations/128_RunRestartContinuationIndex.ts";
+import Migration0129 from "./Migrations/129_PendingSettleScripts.ts";
+import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
+import Migration0131 from "./Migrations/131_WorkflowRunResultPreviews.ts";
+import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
+import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
+import Migration0134 from "./Migrations/134_ComposerStorage.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -259,7 +270,18 @@ const migrationEntries = [
   [120, "PeerLinkReachabilityErrors", Migration0120],
   [121, "AgentFeedbackErrorCode", Migration0121],
   [122, "WorkflowOpenedRunReceipts", Migration0122],
-  [123, "ComposerStorage", Migration0123],
+  [123, "WorkflowRunTagIndex", Migration0123],
+  [124, "PullRequestThreadIndex", Migration0124],
+  [125, "WorkflowRunReferenceLookup", Migration0125],
+  [126, "ScheduledTaskPendingOutcome", Migration0126],
+  [127, "ScheduledRunPromptIndex", Migration0127],
+  [128, "RunRestartContinuationIndex", Migration0128],
+  [129, "PendingSettleScripts", Migration0129],
+  [130, "CleanMessageSearchIndex", Migration0130],
+  [131, "WorkflowRunResultPreviews", Migration0131],
+  [132, "DropCommandReceiptSequenceIndex", Migration0132],
+  [133, "StripStoredToolOutputImageBytes", Migration0133],
+  [134, "ComposerStorage", Migration0134],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -276,7 +298,7 @@ const makeMigrationLoader = (throughId?: number) =>
 const FIRST_V2_MIGRATION_ID = 55;
 const LEGACY_COMPOSER_STORAGE_ID = 83;
 const LEGACY_COMPOSER_STORAGE_LAST_ID = 89;
-const PREVIOUS_COMPOSER_STORAGE_ID = 120;
+const PREVIOUS_COMPOSER_STORAGE_IDS = new Set([120, 123]);
 
 type MigrationRecord = { readonly id: number; readonly name: string };
 
@@ -286,10 +308,10 @@ export function reconciledComposerStorageHistory(
   const legacy = recorded.find(({ id }) => id === LEGACY_COMPOSER_STORAGE_ID);
   if (legacy?.name !== "ComposerStorage") {
     const previous = recorded.at(-1);
-    if (previous?.id !== PREVIOUS_COMPOSER_STORAGE_ID || previous.name !== "ComposerStorage")
+    if (previous?.name !== "ComposerStorage" || !PREVIOUS_COMPOSER_STORAGE_IDS.has(previous.id))
       return recorded;
     const normalized = recorded.slice(0, -1);
-    return normalized.at(-1)?.id === PREVIOUS_COMPOSER_STORAGE_ID - 1 &&
+    return normalized.at(-1)?.id === previous.id - 1 &&
       skippedV2Migrations(normalized).length === 0
       ? normalized
       : recorded;
@@ -337,7 +359,7 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
       ({ id, name }) => id === LEGACY_COMPOSER_STORAGE_ID && name === "ComposerStorage",
     )
       ? LEGACY_COMPOSER_STORAGE_ID
-      : PREVIOUS_COMPOSER_STORAGE_ID;
+      : (history.at(-1)?.id ?? LEGACY_COMPOSER_STORAGE_ID);
     return throughId === undefined || throughId >= firstPossibleChange
       ? reconciledComposerStorageHistory(history)
       : history;
@@ -350,8 +372,9 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
         const normalized = reconcile(current);
         if (normalized === current) return current;
 
-        if (current.at(-1)?.id === PREVIOUS_COMPOSER_STORAGE_ID) {
-          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${PREVIOUS_COMPOSER_STORAGE_ID}`;
+        const last = current.at(-1);
+        if (last?.name === "ComposerStorage" && PREVIOUS_COMPOSER_STORAGE_IDS.has(last.id)) {
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${last.id}`;
           return normalized;
         }
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${LEGACY_COMPOSER_STORAGE_ID}`;

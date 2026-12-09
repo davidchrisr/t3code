@@ -1,5 +1,5 @@
 import { THREAD_WORK_ROW_MIN_HEIGHT } from "../../lib/layout";
-import type { ThreadFeedActivity, ThreadFeedEntry } from "../../lib/threadActivity";
+import type { ThreadFeedActivity, ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-feed";
 import type { ChatExpansionSettings } from "@t3tools/contracts/settings";
 import { workEntryExpandedByDefault } from "@t3tools/client-runtime/work-log/presentation";
 
