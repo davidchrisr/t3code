@@ -1110,7 +1110,10 @@ export const layer: Layer.Layer<
       input: RunBaselineInput,
     ) {
       // Side chats share the parent's worktree; a snapshot would capture the parent's edits.
-      if (input.appThread.lineage.sideChat === true || input.run.adoptedNativeTurnId !== undefined) {
+      if (
+        input.appThread.lineage.sideChat === true ||
+        input.run.adoptedNativeTurnId !== undefined
+      ) {
         return;
       }
       yield* checkpointService

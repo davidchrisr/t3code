@@ -1098,11 +1098,11 @@ export const layer: Layer.Layer<
                     : input.event.type === "thread_model_selection.updated"
                       ? input.event.threadId
                       : input.event.type === "provider_thread.updated" &&
-                        input.event.modelSelectionChange !== undefined
-                      ? (input.event.providerThread.appThreadId ?? input.threadId)
-                      : opensLiveTurnQuestion(input.event)
-                        ? (input.event.threadId ?? input.threadId)
-                        : null;
+                          input.event.modelSelectionChange !== undefined
+                        ? (input.event.providerThread.appThreadId ?? input.threadId)
+                        : opensLiveTurnQuestion(input.event)
+                          ? (input.event.threadId ?? input.threadId)
+                          : null;
                 return threadId === null ? effect : threadCommands.withLock(threadId, effect);
               },
             ),

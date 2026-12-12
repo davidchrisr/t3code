@@ -9,7 +9,6 @@ import {
   CommandId,
   CheckpointId,
   CodexSettings,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   MessageId,
   type ModelSelection,
@@ -2413,7 +2412,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           const nativeTurnId = "voice-adopt-turn";
           const prompt = "Change the title";
           const calls: string[] = [];
-          const savedSettings = yield* Ref.make(DEFAULT_SERVER_SETTINGS);
+          const settings = yield* ServerSettings.ServerSettingsService;
           const selectedVoice = earlyTerminal ? undefined : "maple";
           const voicePolicy = {
             ...CODEX_TEST_RUNTIME_POLICY,
@@ -2585,27 +2584,17 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               Effect.sync(() => {
                 calls.push(method);
               }),
-          ).pipe(
-            Effect.provide(
-              Layer.mock(ServerSettings.ServerSettingsService)({
-                getSettings: Ref.get(savedSettings),
-              }),
-            ),
           );
-          yield* Ref.set(
-            savedSettings,
-            selectedVoice === undefined
-              ? DEFAULT_SERVER_SETTINGS
-              : {
-                  ...DEFAULT_SERVER_SETTINGS,
-                  providerInstances: {
-                    [CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID]: {
-                      driver: ProviderDriverKind.make("codex"),
-                      config: { voice: selectedVoice },
-                    },
-                  },
-                },
-          );
+          if (selectedVoice !== undefined) {
+            yield* settings.updateProviderInstance({
+              operation: "upsert",
+              instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+              instance: {
+                driver: ProviderDriverKind.make("codex"),
+                config: { voice: selectedVoice },
+              },
+            });
+          }
           const voiceFiber = yield* harness.runtime.startVoiceSession!({
             providerThread: harness.providerThread,
             offerSdp: "offer",
@@ -2659,16 +2648,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.lengthOf(harness.continuationRequests, 1);
           yield* Fiber.interrupt(voiceFiber);
         }),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      ).pipe(Effect.provide(Layer.merge(layerAdapterTest, ServerSettings.layerTest()))),
   );
 
   it.effect.each(["unsupported", "permissions", "mode", "missing-policy"] as const)(
@@ -2776,16 +2756,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           assert.include(calls, "thread/settings/update");
           assert.notInclude(calls, "thread/realtime/start");
         }),
-      ).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            IdAllocator.layer,
-            McpProviderSessions.layer,
-            NodeServices.layer,
-            NodeCrypto.layer,
-          ),
-        ),
-      ),
+      ).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps native image views available to the clients", () =>
@@ -2843,17 +2814,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       assert.lengthOf(images, 1);
       assert.equal(images[0]?.viewedImagePath, imagePath);
       assert.equal(images[0]?.status, "completed");
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("stops a partial proposed plan when its turn is interrupted", () =>

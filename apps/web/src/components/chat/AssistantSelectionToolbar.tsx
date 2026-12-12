@@ -295,7 +295,10 @@ export function AssistantSelectionToolbar({
       }}
     >
       {touch ? (
-        <Button variant="outline" onClick={() => copyToClipboard(selection.citation.text, undefined)}>
+        <Button
+          variant="outline"
+          onClick={() => copyToClipboard(selection.citation.text, undefined)}
+        >
           <CopyIcon aria-hidden="true" />
           {gt`Copy`}
         </Button>

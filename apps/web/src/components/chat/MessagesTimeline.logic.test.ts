@@ -3128,7 +3128,7 @@ it.each([false, true])(
       },
     });
     const present = (intervening: TimelineEntry[] = []) =>
-      deriveMessagesTimelineRows({
+      deriveTestRows({
         timelineEntries: [
           work("launch-tools", "initial", 1),
           ...["wake-a", "wake-b"].map((subagentId) => ({
@@ -4007,6 +4007,58 @@ it("keeps compacted reasoning entries visible in work groups when textOmitted is
   ).toBe(true);
 });
 
+describe("shouldCollapseUserMessage", () => {
+  it.each([
+    [
+      "piped table",
+      [
+        "| Name | Value |",
+        "| --- | --- |",
+        ...Array.from({ length: 30 }, (_, i) => `| Row ${i} | Value |`),
+      ].join("\n"),
+      true,
+    ],
+    [
+      "single-column table",
+      ["Name", ":---", ...Array.from({ length: 30 }, (_, i) => `Row ${i}`)].join("\n"),
+      true,
+    ],
+    [
+      "fenced table",
+      [
+        "```md",
+        "| Name | Value |",
+        "| --- | --- |",
+        ...Array.from({ length: 30 }, (_, i) => `| Row ${i} | Value |`),
+        "```",
+      ].join("\n"),
+      false,
+    ],
+  ])("respects the table preference for a long %s", (_name, text, isTable) => {
+    expect(shouldCollapseUserMessage(text)).toBe(true);
+    expect(shouldCollapseUserMessage(text, true)).toBe(!isTable);
+  });
+
+  it("measures a quote chip by its label, not its encoded link", () => {
+    const quote = "A long assistant paragraph that the user quoted. ".repeat(40);
+    const citation = serializeAssistantCitation({
+      version: 1,
+      environmentId: EnvironmentId.make("environment"),
+      threadId: ThreadId.make("thread"),
+      messageId: MessageId.make("source"),
+      text: quote,
+      comment: "Why does this matter?",
+      start: 0,
+      end: quote.length,
+      prefix: "",
+      suffix: "",
+    });
+
+    expect(shouldCollapseUserMessage(`${citation} Can you expand on this?`)).toBe(false);
+    expect(shouldCollapseUserMessage(`${citation} ${"More text. ".repeat(60)}`)).toBe(true);
+  });
+});
+
 describe("deferredTurn anchors under toolCallVisibility", () => {
   const threadId = ThreadId.make("thread-deferred-turn-vis");
   const run1 = RunId.make("run-deferred-turn-vis");
@@ -4093,58 +4145,6 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       })),
       optimisticMessages: [],
     });
-describe("shouldCollapseUserMessage", () => {
-  it.each([
-    [
-      "piped table",
-      [
-        "| Name | Value |",
-        "| --- | --- |",
-        ...Array.from({ length: 30 }, (_, i) => `| Row ${i} | Value |`),
-      ].join("\n"),
-      true,
-    ],
-    [
-      "single-column table",
-      ["Name", ":---", ...Array.from({ length: 30 }, (_, i) => `Row ${i}`)].join("\n"),
-      true,
-    ],
-    [
-      "fenced table",
-      [
-        "```md",
-        "| Name | Value |",
-        "| --- | --- |",
-        ...Array.from({ length: 30 }, (_, i) => `| Row ${i} | Value |`),
-        "```",
-      ].join("\n"),
-      false,
-    ],
-  ])("respects the table preference for a long %s", (_name, text, isTable) => {
-    expect(shouldCollapseUserMessage(text)).toBe(true);
-    expect(shouldCollapseUserMessage(text, true)).toBe(!isTable);
-  });
-
-  it("measures a quote chip by its label, not its encoded link", () => {
-    const quote = "A long assistant paragraph that the user quoted. ".repeat(40);
-    const citation = serializeAssistantCitation({
-      version: 1,
-      environmentId: EnvironmentId.make("environment"),
-      threadId: ThreadId.make("thread"),
-      messageId: MessageId.make("source"),
-      text: quote,
-      comment: "Why does this matter?",
-      start: 0,
-      end: quote.length,
-      prefix: "",
-      suffix: "",
-    });
-
-    expect(shouldCollapseUserMessage(`${citation} Can you expand on this?`)).toBe(false);
-    expect(shouldCollapseUserMessage(`${citation} ${"More text. ".repeat(60)}`)).toBe(true);
-  });
-});
-
   };
 
   it.each(["hideAll", "hideSuccessful"] as const)(

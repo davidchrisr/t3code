@@ -448,10 +448,12 @@ describe("ServerBrowserSurface frames", () => {
       }),
     );
 
-    const downEvent = mocks.send.mock.calls.map(([entry]) => entry).find(
-      (entry): entry is Extract<PreviewStreamInput, { type: "mouse" }> =>
-        entry.type === "mouse" && entry.action === "down",
-    );
+    const downEvent = mocks.send.mock.calls
+      .map(([entry]) => entry)
+      .find(
+        (entry): entry is Extract<PreviewStreamInput, { type: "mouse" }> =>
+          entry.type === "mouse" && entry.action === "down",
+      );
     expect(downEvent).toMatchObject({ type: "mouse", action: "down", button: "left", buttons: 1 });
 
     hidden = true;

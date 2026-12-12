@@ -1760,12 +1760,12 @@ describe("composerDraftStore attachment references", () => {
       uploadedAttachmentId: "p",
       uploadEnvironmentId: TEST_ENVIRONMENT_ID,
     };
-    expect(store.addFiles(threadRef, [file])).toEqual(["file-1"]);
-    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }])).toEqual([]);
+    expect(store.addFiles(threadRef, [file]).addedIds).toEqual(["file-1"]);
+    expect(store.addFiles(threadRef, [{ ...file, id: "file-2" }]).addedIds).toEqual([]);
     expect(
       store.addFiles(threadRef, [{ ...file, id: "file-2", uploadedAttachmentId: "p2" }], {
         allowDuplicates: true,
-      }),
+      }).addedIds,
     ).toEqual(["file-2"]);
     const image = makeImage({ id: "img-1", previewUrl: "blob:img-1", name: "shot.png" });
     expect(store.addImages(threadRef, [image])).toEqual(["img-1"]);

@@ -4449,12 +4449,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       model: "claude-opus-5-5",
       options: [{ id: "effort", value: "high" }],
     } satisfies ModelSelection;
-    const modelTestLayer = Layer.mergeAll(
-      IdAllocator.layer,
-      McpProviderSessions.layer,
-      NodeServices.layer,
-      NodeCrypto.layer,
-    );
     const makeModelTurn = Effect.fn("ClaudeAdapterV2.test.makeModelTurn")(function* (
       thread: Pick<ProviderAdapter.ProviderAdapterV2TurnInput, "threadId" | "providerThread">,
       id: string,
@@ -4578,7 +4572,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           yield* Queue.take(harness.terminalReceipts);
           const completedNext = latestProviderThreadUpdate(harness.events);
           assert.deepEqual(completedNext.providerThread.nativeMetadata?.modelSelection, selection);
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect("follows a repeated downgrade immediately after manually restoring the model", () =>
@@ -4637,7 +4631,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           makeResultFrame({ uuid: "repeated-fallback-next-result", result: "Done again." }),
         );
         yield* Queue.take(harness.terminalReceipts);
-      }).pipe(Effect.provide(modelTestLayer)),
+      }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect.each(["claude-opus-5", selected.model])(
@@ -4664,7 +4658,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             assert.deepEqual(harness.liveSelectionChanges[0], { model });
           }
           assert.lengthOf(harness.offeredMessages, 1);
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect("leaves a local fallback out of the main thread's model state", () =>
@@ -4685,7 +4679,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           );
         }
         assert.isEmpty(harness.liveSelectionChanges);
-      }).pipe(Effect.provide(modelTestLayer)),
+      }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect("does not switch the model while draining a native background continuation", () =>
@@ -4721,7 +4715,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* Queue.take(harness.terminalReceipts);
         assert.isEmpty(harness.liveSelectionChanges);
         assert.lengthOf(harness.offeredMessages, 1);
-      }).pipe(Effect.provide(modelTestLayer)),
+      }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect.each([false, true])(
@@ -4773,7 +4767,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             }),
           );
           assert.deepEqual(harness.liveSelectionChanges[0], { model: selected.model });
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect.each([false, true])(
@@ -4819,7 +4813,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.lengthOf(harness.offeredMessages, 1);
           yield* harness.offerAndWait(wakeResult);
           yield* Queue.take(harness.terminalReceipts);
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect.each([false, true])(
@@ -4883,7 +4877,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             }),
           );
           assert.lengthOf(harness.liveSelectionChanges, changesBeforeNext);
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect("does not mistake a gateway's canonical model name for a downgrade", () =>
@@ -4902,7 +4896,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const latest = latestProviderThreadUpdate(harness.events);
         assert.isUndefined(latest.providerThread.nativeMetadata?.modelSelection);
         assert.isEmpty(harness.liveSelectionChanges);
-      }).pipe(Effect.provide(modelTestLayer)),
+      }).pipe(Effect.provide(layerAdapterTest)),
     );
 
     it.effect.each([
@@ -4953,7 +4947,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             }),
           );
           assert.isEmpty(harness.liveSelectionChanges);
-        }).pipe(Effect.provide(modelTestLayer)),
+        }).pipe(Effect.provide(layerAdapterTest)),
     );
   });
 

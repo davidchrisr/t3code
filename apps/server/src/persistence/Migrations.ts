@@ -315,8 +315,7 @@ export function reconciledComposerStorageHistory(
     if (previous?.name !== "ComposerStorage" || !PREVIOUS_COMPOSER_STORAGE_IDS.has(previous.id))
       return recorded;
     const normalized = recorded.slice(0, -1);
-    return normalized.at(-1)?.id === previous.id - 1 &&
-      skippedV2Migrations(normalized).length === 0
+    return normalized.at(-1)?.id === previous.id - 1 && skippedV2Migrations(normalized).length === 0
       ? normalized
       : recorded;
   }
