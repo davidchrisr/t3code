@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests use Node's glob matcher to verify electron-builder exclusions.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher to verify electron-builder exclusions.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -17,6 +18,7 @@ import { fromYaml } from "@t3tools/shared/schemaYaml";
 import { PNG } from "pngjs";
 
 import {
+  ancestorNodeModulesPaths,
   buildDesktopBundles,
   copyDesktopBuildArtifact,
   InvalidDesktopBuildCommitHashError,

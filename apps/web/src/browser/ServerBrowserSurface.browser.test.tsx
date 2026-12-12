@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn<ReturnType<typeof createPreviewStreamClient>["send"]>(),
   stop: vi.fn(),
   setPaused: vi.fn<(paused: boolean) => void>(),
+  setFrameCap: vi.fn<(maxWidth: number, maxHeight: number) => boolean>(),
 }));
 
 vi.mock(import("@t3tools/client-runtime/preview/server-browser-stream"), async (original) => ({
@@ -37,10 +38,16 @@ vi.mock(import("~/state/previewStream"), () => ({
 }));
 
 function setup() {
-  mocks.connect.mockReset().mockReturnValue({ send: mocks.send, stop: mocks.stop, setPaused: mocks.setPaused });
+  mocks.connect.mockReset().mockReturnValue({
+    send: mocks.send,
+    stop: mocks.stop,
+    setPaused: mocks.setPaused,
+    setFrameCap: mocks.setFrameCap,
+  });
   mocks.send.mockReset().mockReturnValue(true);
   mocks.stop.mockReset();
   mocks.setPaused.mockReset();
+  mocks.setFrameCap.mockReset().mockReturnValue(true);
   mocks.painter.mockReset().mockImplementation((_canvas, onPainted) => ({
     paint: () => onPainted?.(),
     stop: () => undefined,
@@ -277,6 +284,26 @@ describe("ServerBrowserSurface", () => {
 
     press("pointerdown", 0);
     expect(mouseInputs()).not.toEqual([]);
+  });
+});
+
+describe("ServerBrowserSurface page copies without the async clipboard", () => {
+  it("puts text the page copied on the clipboard over plain http", async () => {
+    await using _surface = await renderSurface("you");
+    const handlers = mocks.connect.mock.calls.at(-1)![1];
+    // Insecure origins (a LAN or tailnet address over plain http) have no async clipboard.
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    using _restore = {
+      [Symbol.dispose]: () => Reflect.deleteProperty(navigator, "clipboard"),
+    };
+    const copied: string[] = [];
+    using _execCommand = vi.spyOn(document, "execCommand").mockImplementation(() => {
+      copied.push((document.activeElement as HTMLTextAreaElement).value);
+      return true;
+    });
+
+    await act(() => handlers.onClipboard?.("copied from the page"));
+    await vi.waitFor(() => expect(copied).toEqual(["copied from the page"]));
   });
 });
 
@@ -534,9 +561,8 @@ describe("ServerBrowserSurface frames", () => {
   });
 
   it("retains dialog drafts across reconnects only when the dialog instance ID matches", async () => {
-    setup();
-    const { screen } = await renderSurface("you");
-    await using _screen = screen;
+    await using surface = await renderSurface("you");
+    const { screen } = surface;
 
     const authDialog = {
       dialogId: "dialog-auth-1",
@@ -625,5 +651,55 @@ describe("ServerBrowserSurface frames", () => {
     await expect
       .element(screen.getByRole("textbox", { name: "Dialog response" }))
       .toHaveValue("other");
+  });
+});
+
+async function growPanel(screen: Awaited<ReturnType<typeof renderSurface>>["screen"]) {
+  // Created after the surface's observer, so it is told of the new size after the surface.
+  let observed = 0;
+  const observer = new ResizeObserver(() => observed++);
+  observer.observe(screen.container.querySelector("canvas")!.parentElement!);
+  await vi.waitFor(() => expect(observed).toBe(1));
+  const panel = screen.getByTestId("browser-container").element() as HTMLElement;
+  panel.style.width = "800px";
+  panel.style.height = "600px";
+  await vi.waitFor(() => expect(observed).toBe(2));
+  observer.disconnect();
+  await act(() => vi.advanceTimersByTime(1_000));
+}
+
+describe("ServerBrowserSurface frame cap", () => {
+  it("keeps its stream connection, and the control it holds, when the panel grows", async () => {
+    using _timers = fakeTimers({ shouldAdvanceTime: true });
+    await using surface = await renderSurface("you");
+    const { screen } = surface;
+    await act(() => vi.advanceTimersByTime(1_000));
+    expect(mocks.connect).toHaveBeenCalledOnce();
+
+    await growPanel(screen);
+
+    expect(mocks.stop).not.toHaveBeenCalled();
+    expect(mocks.connect).toHaveBeenCalledOnce();
+    expect(mocks.setFrameCap).toHaveBeenCalledOnce();
+  });
+
+  it("reconnects with the larger cap when the server cannot change it in place", async () => {
+    using _timers = fakeTimers({ shouldAdvanceTime: true });
+    await using surface = await renderSurface("you");
+    const { screen } = surface;
+    await act(() => vi.advanceTimersByTime(1_000));
+    expect(mocks.connect).toHaveBeenCalledOnce();
+
+    mocks.setFrameCap.mockReturnValue(false);
+    await growPanel(screen);
+
+    expect(mocks.stop).toHaveBeenCalledOnce();
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    const [[first], [second]] = mocks.connect.mock.calls as unknown as [
+      [{ maxWidth: number; maxHeight: number }],
+      [{ maxWidth: number; maxHeight: number }],
+    ];
+    expect(second.maxWidth).toBeGreaterThan(first.maxWidth);
+    expect(second.maxHeight).toBeGreaterThan(first.maxHeight);
   });
 });

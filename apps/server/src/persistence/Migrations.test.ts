@@ -17,7 +17,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import ComposerStorage from "./Migrations/134_ComposerStorage.ts";
+import ComposerStorage from "./Migrations/136_ComposerStorage.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -40,7 +40,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each([82, 85, 88, 119, 122])(
+  it.effect.each([82, 85, 88, 119, 122, 133])(
     "upgrades a fork database with composer storage and migrations through %s",
     (throughId) =>
       Effect.gen(function* () {

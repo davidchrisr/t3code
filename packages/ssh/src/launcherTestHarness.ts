@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Executes the generated remote launcher in an isolated shell with fake commands and clock.
+// oxlint-disable effecttsgo/node-builtin-import -- Executes the generated remote launcher in an isolated shell with fake commands and clock.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -89,13 +89,21 @@ export function runLauncher(
     readonly allowFailure?: boolean;
     // The desktop publishes runtime and removes the marker right after the first runtime read.
     readonly publishAfterFirstRuntimeRead?: boolean;
+    // Writing a lock owner fails after the file is created (a full disk) until this clock time.
+    readonly lockWritesFailUntil?: number;
+    // Pre-existing launch locks to test recovery lock handling.
+    readonly launchLocks?: {
+      readonly lock?: string;
+      readonly breakLock?: string;
+      readonly releaseAt?: number;
+    };
   },
 ) {
   const root = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
   const home = NodeFS.mkdtempSync(NodePath.join(root, "packages/ssh/.ssh-launcher-test-"));
   try {
     const bin = NodePath.join(home, "bin");
-    const runtime = NodePath.join(home, ".t3/runtime");
+    const runtime = NodePath.join(home, ".t3fork/runtime");
     NodeFS.mkdirSync(bin);
     NodeFS.mkdirSync(runtime, { recursive: true });
     const markerPath = NodePath.join(runtime, "desktop-update-in-progress");
@@ -138,7 +146,7 @@ case "\${2:-}" in
     elif [ "$TEST_PUBLISH_AFTER_FIRST_READ" = 1 ]; then
       mkdir -p "\${2%/*}"
       printf '{}' > "$2"
-      rm -f "$HOME/.t3/runtime/desktop-update-in-progress"
+      rm -f "$HOME/.t3fork/runtime/desktop-update-in-progress"
       exit 1
     elif [ -n "$TEST_INITIAL_PORT" ]; then printf '%s %s' "$TEST_SERVER_PID" "$TEST_INITIAL_PORT"
     else exit 1; fi ;;
@@ -149,7 +157,7 @@ case "\${2:-}" in
   [0-9]*)
     NOW="$(cat "$HOME/clock")"
     printf 'probe %s %s\\n' "$2" "$NOW" >> "$HOME/events"
-    [ "$2" = 5999 ] || { [ "$2" = 4888 ] && { [ "$NOW" -ge "$TEST_READY_AT" ] || [ -e "$HOME/.t3/userdata/server-runtime.json" ]; }; } ;;
+    [ "$2" = 5999 ] || { [ "$2" = 4888 ] && { [ "$NOW" -ge "$TEST_READY_AT" ] || [ -e "$HOME/.t3fork/userdata/server-runtime.json" ]; }; } ;;
   */desktop-update-in-progress)
     printf 'marker %s\\n' "$(cat "$HOME/clock")" >> "$HOME/events"
     exec "$TEST_REAL_NODE" --require "$HOME/clock.cjs" "$@" ;;
@@ -161,11 +169,15 @@ esac`,
       `awk -v seconds="$1" '{ printf "%.0f", $1 + seconds * 1000 }' "$HOME/clock" > "$HOME/clock.next"
 mv "$HOME/clock.next" "$HOME/clock"
 if [ "$TEST_CLEAR_MARKER" = 1 ] && [ "$(cat "$HOME/clock")" -ge "$TEST_READY_AT" ]; then
-  rm -f "$HOME/.t3/runtime/desktop-update-in-progress"
+  rm -f "$HOME/.t3fork/runtime/desktop-update-in-progress"
 fi
 if [ -n "$TEST_CLOCK_JUMP" ] && [ ! -e "$HOME/jumped" ]; then
   printf '%s' "$TEST_CLOCK_JUMP" > "$HOME/clock"
   touch "$HOME/jumped"
+fi
+if [ -n "$TEST_RELEASE_LOCKS_AT" ] && [ ! -e "$HOME/released-locks" ] && [ "$(cat "$HOME/clock")" -ge "$TEST_RELEASE_LOCKS_AT" ]; then
+  rm -f "$HOME/.t3fork/ssh-launch/.launch.lock" "$HOME/.t3fork/ssh-launch/.launch.lock.break"
+  touch "$HOME/released-locks"
 fi`,
     );
     executable("nohup", 'printf "%s" "$$" > "$HOME/started-server"');
@@ -176,7 +188,7 @@ fi`,
   case " $* " in *" -p "*) printf 'ps: unrecognized option: p\\n' >&2; exit 1 ;; esac
 fi
 if [ "$*" = "-ww -o args= -p $TEST_SERVER_PID" ]; then
-  printf '/bin/sh %s/.t3/ssh-launch/test-target/run-t3.sh serve --host 127.0.0.1 --port 5999\\n' "$HOME"
+  printf '/bin/sh %s/.t3fork/ssh-launch/test-target/run-t3.sh serve --host 127.0.0.1 --port 5999\\n' "$HOME"
   exit 0
 fi
 if [ -n "$TEST_SERVER_STAT" ] && [ "$*" = "-o stat= -p $TEST_SERVER_PID" ]; then
@@ -189,8 +201,19 @@ if [ -n "$TEST_SERVER_UID$TEST_SERVER_RUID" ] && [ "$*" = "-o ruid= -o uid= -p $
 fi
 PATH=/usr/bin:/bin exec ps "$@"`,
     );
+    const sshLaunchDir = NodePath.join(home, ".t3fork/ssh-launch");
+    if (options.launchLocks) {
+      NodeFS.mkdirSync(sshLaunchDir, { recursive: true });
+      if (options.launchLocks.lock !== undefined)
+        NodeFS.writeFileSync(NodePath.join(sshLaunchDir, ".launch.lock"), options.launchLocks.lock);
+      if (options.launchLocks.breakLock !== undefined)
+        NodeFS.writeFileSync(
+          NodePath.join(sshLaunchDir, ".launch.lock.break"),
+          options.launchLocks.breakLock,
+        );
+    }
     if (options.recordedKind) {
-      const state = NodePath.join(home, ".t3/ssh-launch/test-target");
+      const state = NodePath.join(home, ".t3fork/ssh-launch/test-target");
       NodeFS.mkdirSync(state, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(state, "pid"), String(process.pid));
       NodeFS.writeFileSync(NodePath.join(state, "port"), "5999");
@@ -201,7 +224,7 @@ PATH=/usr/bin:/bin exec ps "$@"`,
     }
     if (options.archive) {
       executable("node", 'printf "unexpected host node invocation\\n" >&2; exit 1');
-      const version = NodePath.join(home, ".t3/runtime/versions/1.2.3");
+      const version = NodePath.join(home, ".t3fork/runtime/fork-versions/1.2.3");
       NodeFS.mkdirSync(version, { recursive: true });
       NodeFS.writeFileSync(NodePath.join(version, ".install-complete"), "1.2.3");
       NodeFS.writeFileSync(
@@ -240,6 +263,12 @@ esac
     return 1
   fi
 }
+printf() {
+  if [ "$#" -eq 2 ] && [ "$1" = '%s\\n' ] && [ "$2" = "$$" ] && [ "$(cat "$HOME/clock")" -lt "$TEST_LOCK_WRITES_FAIL_UNTIL" ]; then
+    return 1
+  fi
+  command printf "$@"
+}
 ${script}`,
       encoding: "utf8",
       timeout: 30_000,
@@ -260,6 +289,9 @@ ${script}`,
         TEST_SERVER_RUID:
           options.recordedServer?.ruid === undefined ? "" : String(options.recordedServer.ruid),
         TEST_PUBLISH_AFTER_FIRST_READ: options.publishAfterFirstRuntimeRead ? "1" : "0",
+        TEST_LOCK_WRITES_FAIL_UNTIL: String(options.lockWritesFailUntil ?? 0),
+        TEST_RELEASE_LOCKS_AT:
+          options.launchLocks?.releaseAt === undefined ? "" : String(options.launchLocks.releaseAt),
       },
     });
     if (result.error || (result.status !== 0 && !options.allowFailure))
@@ -273,6 +305,7 @@ ${script}`,
       events: NodeFS.readFileSync(NodePath.join(home, "events"), "utf8").trim().split("\n"),
       now: Number(NodeFS.readFileSync(NodePath.join(home, "clock"), "utf8")),
       markerExists: NodeFS.existsSync(markerPath),
+      breakLockExists: NodeFS.existsSync(NodePath.join(sshLaunchDir, ".launch.lock.break")),
     };
   } finally {
     NodeFS.rmSync(home, { recursive: true, force: true });

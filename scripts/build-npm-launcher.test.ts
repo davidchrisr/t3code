@@ -1,5 +1,5 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-// @effect-diagnostics nodeBuiltinImport:off - Executes the packaged refusal against an isolated cache fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Executes the packaged refusal against an isolated cache fixture.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as NodeChildProcess from "node:child_process";
