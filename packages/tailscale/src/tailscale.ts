@@ -13,8 +13,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 export const DEFAULT_TAILSCALE_SERVE_PORT = 443;
 /**
- * Bounds `tailscale status` and `tailscale debug prefs`. Allows the 1.8-2.6 s
- * `tailscale status` has been measured at when T3 Code spawns it on Windows.
+ * Allows the 1.8-2.6 s measured for `tailscale status` on Windows.
  * A CLI that never answers takes longer than this to fail, because the kill
  * that follows the timeout also takes time (`taskkill` on Windows).
  */
@@ -34,7 +33,7 @@ const tailscaleCommandForPlatform = (platform: NodeJS.Platform): "tailscale" | "
 
 const TailscaleCommandContext = {
   executable: Schema.Literals(["tailscale", "tailscale.exe"]),
-  subcommand: Schema.Literals(["status", "serve", "debug"]),
+  subcommand: Schema.Literals(["status", "serve"]),
   argumentCount: Schema.Number,
 };
 
@@ -243,7 +242,7 @@ export const parseTailscaleStatus = (
   );
 
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
-  subcommand: "status" | "serve" | "debug",
+  subcommand: "status" | "serve",
   args: readonly string[],
   timeout: Duration.Duration = TAILSCALE_STATUS_TIMEOUT,
 ) {
@@ -359,29 +358,6 @@ const parseTailscaleExitNode = (
 
 export const readTailscaleExitNode = readTailscaleOutput("status", ["status", "--json"]).pipe(
   Effect.flatMap(parseTailscaleExitNode),
-);
-
-const TailscalePrefsJson = Schema.Struct({
-  RunSSH: Schema.optional(Schema.Unknown),
-  WantRunning: Schema.optional(Schema.Unknown),
-});
-
-const decodeTailscalePrefsJson = Schema.decodeEffect(Schema.fromJsonString(TailscalePrefsJson));
-
-/**
- * `tailscale status --json` does not report this for the local node. `tailscale
- * down` clears WantRunning but keeps RunSSH, so check both.
- */
-const parseTailscaleSshEnabled = (
-  rawPrefsJson: string,
-): Effect.Effect<boolean, TailscaleStatusParseError> =>
-  decodeTailscalePrefsJson(rawPrefsJson).pipe(
-    Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
-    Effect.map((prefs) => prefs.RunSSH === true && prefs.WantRunning !== false),
-  );
-
-export const readTailscaleSshEnabled = readTailscaleOutput("debug", ["debug", "prefs"]).pipe(
-  Effect.flatMap(parseTailscaleSshEnabled),
 );
 
 export function buildTailscaleHttpsBaseUrl(input: {
