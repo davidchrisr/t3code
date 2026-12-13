@@ -633,6 +633,30 @@ describe("inline code entry", () => {
     }
   }
 
+  it("opens a code block on the third backtick and keeps the next keystrokes inside", () => {
+    const editor = editorFor();
+    type(editor, "``");
+    expect(editor.state.selection.$from.parent.type.name).toBe("paragraph");
+    type(editor, "`");
+    expect(editor.state.selection.$from.parent.type.name).toBe("codeBlock");
+    type(editor, "const x = 1;");
+    expect(serializeEditorDoc(editor.state.doc).value).toBe("```\nconst x = 1;\n```");
+  });
+
+  it("keeps a fence literal before existing text and inside lists and quotes", () => {
+    const editor = editorFor();
+    type(editor, "tail");
+    editor.commands.setTextSelection(1);
+    type(editor, "```");
+    expect(editor.state.doc.textContent).toBe("```tail");
+    for (const prefix of ["- ", "> "]) {
+      const nested = editorFor();
+      type(nested, prefix + "```");
+      expect(nested.state.selection.$from.depth).toBeGreaterThan(1);
+      expect(nested.state.selection.$from.parent.textContent).toBe("```");
+    }
+  });
+
   it.each(["prefix "])(
     "formats a filled pair after %j, leaves following text plain, and keeps the normal input rule",
     (prefix) => {

@@ -1163,10 +1163,6 @@ function createComposerExtensions(richText: boolean) {
                   event.target.closest(".chat-markdown-codeblock-header") !== null,
               });
             },
-            // Tiptap's fence rule allows unserializable lists/quotes; use top-level Enter instead.
-            addInputRules() {
-              return [];
-            },
           }),
           composerCodeBlockHighlight({
             resolveTheme: () =>

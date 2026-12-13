@@ -411,6 +411,28 @@ export const ComposerTaskItemExtension = TaskItem.extend({
 }).configure({ nested: true });
 
 export const ComposerCodeBlockExtension = CodeBlock.extend({
+  addInputRules() {
+    return [
+      new InputRule({
+        find: /^`{3}$/,
+        handler: ({ state, range }) => {
+          const $start = state.doc.resolve(range.from);
+          // Only replace a whole top-level paragraph. Lists and quotes cannot serialize fences.
+          if (
+            !state.selection.empty ||
+            $start.depth !== 1 ||
+            $start.parent.type.name !== "paragraph" ||
+            range.from !== $start.start() ||
+            range.to !== $start.end()
+          ) {
+            return null;
+          }
+          state.tr.delete(range.from, range.to).setBlockType(range.from, range.from, this.type);
+          return undefined;
+        },
+      }),
+    ];
+  },
   addAttributes() {
     return {
       ...this.parent?.(),
