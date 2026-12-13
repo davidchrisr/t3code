@@ -3642,6 +3642,114 @@ it.effect.each(["events", "receipts"] as const)(
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("keeps the latest suggestion across idle compaction and restart until deletion", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "prompt-suggestions-" });
+    const database = SqlitePersistence.layerFromPath(path.join(directory, "statev2.sqlite"));
+    const layer = ProjectionStore.layer.pipe(
+      Layer.provide(NodeCrypto.layerDigest),
+      Layer.provideMerge(database),
+    );
+    const threadId = ThreadId.make("thread:suggestions");
+    const now = yield* DateTime.now;
+    const thread = makeThread(threadId, now);
+    const first = { runId: RunId.make("run:first"), text: "First" };
+    const failed = { runId: RunId.make("run:failed"), text: "Failed to launch" };
+    const latest = { runId: RunId.make("run:latest"), text: "Latest" };
+    const compaction = { runId: RunId.make("run:compact"), text: "Hidden" };
+    yield* Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* store.apply(threadCreatedEvent({ id: "created", thread, now }));
+      const pull = yield* Stream.toPull(store.subscribePromptSuggestion(threadId));
+      assert.deepEqual(yield* pull, [null]);
+      for (const [index, suggestion] of [first, failed, latest, compaction].entries()) {
+        const userMessageId = MessageId.make(`message:${index}`);
+        if (suggestion === compaction) {
+          yield* store.apply({
+            id: EventId.make("compact-message"),
+            type: "message.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: userMessageId,
+              threadId,
+              runId: suggestion.runId,
+              nodeId: null,
+              createdBy: "agent",
+              creationSource: "server",
+              role: "user",
+              text: "/compact",
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        }
+        yield* store.apply({
+          id: EventId.make(`event:${index}`),
+          type: "run.created",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: suggestion.runId,
+            threadId,
+            ordinal: index + 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId,
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: suggestion === failed ? "failed" : "completed",
+            queuePosition: null,
+            requestedAt: now,
+            startedAt: suggestion === failed ? null : now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        if (suggestion === failed) {
+          yield* store.savePromptSuggestion(threadId, first);
+          assert.deepEqual(
+            yield* store.subscribePromptSuggestion(threadId).pipe(Stream.runHead),
+            Option.some(null),
+          );
+          continue;
+        }
+        yield* store.savePromptSuggestion(threadId, suggestion);
+        if (suggestion !== compaction) assert.deepEqual(yield* pull, [suggestion]);
+      }
+      yield* store.savePromptSuggestion(threadId, first);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+
+    yield* Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const pull = yield* Stream.toPull(store.subscribePromptSuggestion(threadId));
+      assert.deepEqual(yield* pull, [latest]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql.withTransaction(
+        store.apply({
+          id: EventId.make("deleted"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, deletedAt: now },
+        }),
+      );
+      assert.deepEqual(yield* pull, [null]);
+      yield* store.savePromptSuggestion(threadId, latest);
+      assert.deepEqual(
+        yield* store.subscribePromptSuggestion(threadId).pipe(Stream.runHead),
+        Option.some(null),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("loads a shell snapshot while the writer connection is occupied", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

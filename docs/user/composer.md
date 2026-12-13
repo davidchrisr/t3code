@@ -97,6 +97,7 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 After a Claude or Codex turn completes, the empty composer shows a predicted next message (tab complete). This is on by default. Turn it off in **Settings → Threads → Suggest next prompt** (web and desktop). Each environment keeps its own setting.
 
 - Press `Tab` or `Right Arrow` to accept the suggestion. Typing hides it. Clear your draft to see it again.
+- The server saves the latest suggestion for up to 256 threads. Reopening a thread after a restart can show the same suggestion without another model request.
 - Each suggestion uses one cached request against your plan's usage. Claude skips suggestions on the first turn and near usage limits.
 - Codex requires CLI version 0.165+ (update in **Settings → Providers**). Open Claude threads pick up the setting after restarting.
 
