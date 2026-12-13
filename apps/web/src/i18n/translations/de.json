@@ -6677,6 +6677,7 @@
   "04c97ae61f290b83": "Nebenchats sind nach der ersten Nachricht verfügbar.",
   "48b6684ebd5e0190": "Verfügbar, sobald der Worktree des Threads eingerichtet ist.",
   "f8abce94738017ae": "Kontext konnte nicht komprimiert werden.",
+  "45772a4aa23ff578": "Wähle ein Projekt aus, bevor du ein Sprachgespräch startest.",
   "b5c3bd0f05b3cde3": "Der Chat kann gerade keine Eingaben annehmen.",
   "a4207f6bc2774754": [
     [
@@ -6720,6 +6721,8 @@
   "aecd9dc9516169d2": "Dateiauswahl",
   "864582083b8105a8": "Projektinhalte durchsuchen",
   "80cd3498537b75c5": "Befehlspalette",
+  "d386998652ab4231": "Verbinde dich erneut mit der Umgebung, bevor du ein Sprachgespräch startest.",
+  "96ad3065eab8d350": "Sende vor dem Sprachgespräch eine Nachricht mit dem ausgewählten Anbieter, um diesen Thread auf ihn umzustellen.",
   "302a342c960809a4": "Diese Verbindung kann keine Host-Ordner durchsuchen.",
   "49d1fea9aeb4b81f": "Lokaler Ordner",
   "ea32f6cc2405afb2": "Einen Ordner auf der Festplatte durchsuchen",

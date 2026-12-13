@@ -690,10 +690,10 @@ function OpenCommandPaletteDialog(props: {
       voiceThread !== null &&
       environments.find((environment) => environment.environmentId === voiceThread.environmentId)
         ?.connection.phase !== "connected"
-        ? "Reconnect to the environment before starting voice."
+        ? gt`Reconnect to the environment before starting voice.`
         : activeThread?.activeProviderThreadId != null &&
             voiceProvider?.instanceId !== activeThread.modelSelection.instanceId
-          ? "Send a message with the selected provider to switch this thread before starting voice."
+          ? gt`Send a message with the selected provider to switch this thread before starting voice.`
           : null,
     thread: activeThread,
     ...voiceBrowserSupport(),

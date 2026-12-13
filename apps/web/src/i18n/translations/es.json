@@ -6603,6 +6603,7 @@
   "04c97ae61f290b83": "Los chats laterales empiezan después del primer mensaje.",
   "48b6684ebd5e0190": "Disponible cuando el worktree del hilo esté configurado.",
   "f8abce94738017ae": "No se pudo compactar el contexto.",
+  "45772a4aa23ff578": "Elige un proyecto antes de iniciar una conversación de voz.",
   "b5c3bd0f05b3cde3": "El chat no está listo para aceptar entradas ahora mismo.",
   "a4207f6bc2774754": [
     [
@@ -6646,6 +6647,8 @@
   "aecd9dc9516169d2": "Selector de archivos",
   "864582083b8105a8": "Buscar en el contenido del proyecto",
   "80cd3498537b75c5": "Paleta de comandos",
+  "d386998652ab4231": "Vuelve a conectarte al entorno antes de iniciar una conversación de voz.",
+  "96ad3065eab8d350": "Antes de iniciar una conversación de voz, envía un mensaje con el proveedor seleccionado para que este hilo pase a usarlo.",
   "302a342c960809a4": "Esta conexión no puede explorar las carpetas del host.",
   "49d1fea9aeb4b81f": "Carpeta local",
   "ea32f6cc2405afb2": "Explorar una carpeta del disco",

@@ -3580,7 +3580,7 @@ export default function ChatView(props: ChatViewProps) {
       signal: AbortSignal,
     ) => {
       if (!activeThread || !activeProject)
-        throw new Error("Choose a project before starting voice.");
+        throw new Error(gt`Choose a project before starting voice.`);
       const routeKey = currentRouteThreadKeyRef.current;
       await prepareVoiceThread({
         thread: activeThread,

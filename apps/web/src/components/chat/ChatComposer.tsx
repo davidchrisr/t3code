@@ -1310,13 +1310,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     thread: voiceThread,
     canOperateThread,
     unavailableReason: projectSelectionRequired
-      ? "Choose a project before starting voice."
+      ? gt`Choose a project before starting voice.`
       : voiceThread?.activeProviderThreadId != null &&
           voiceThread.modelSelection.instanceId !== selectedInstanceId
-        ? "Send a message with the selected provider to switch this thread before starting voice."
+        ? gt`Send a message with the selected provider to switch this thread before starting voice.`
         : environmentUnavailable === null
           ? null
-          : "Reconnect to the environment before starting voice.",
+          : gt`Reconnect to the environment before starting voice.`,
     keybindings,
   });
   const voiceButton =
