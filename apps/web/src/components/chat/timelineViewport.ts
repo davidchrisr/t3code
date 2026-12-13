@@ -1,6 +1,7 @@
 import { readHtmlRenderContentHeight } from "@t3tools/shared/htmlRender";
 
 import { isInSideChatPane } from "../../lib/sideChatPane";
+import { MIDDLE_CLICK_SCROLL_UP } from "../../lib/middleClickAutoscroll";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import {
   eventPathContainsSelector,
@@ -107,6 +108,7 @@ export function attachTimelineViewport(
     emit({ source: "wheel", direction: event.deltaY < 0 ? "up" : "down" });
   };
   const handleTouchMove = () => emit({ source: "touch" });
+  const handleMiddleClickScrollUp = () => emit({ source: "scroll" });
   // A text selection dragged past the viewport's edge scrolls it with no wheel, key or touch
   // event, so that scroll counts while the mouse button that started the selection is held.
   let mouseHeld = false;
@@ -210,6 +212,7 @@ export function attachTimelineViewport(
   // Run before frame listeners resize rows, so an accordion cannot drag the reader to the end.
   view.addEventListener("message", handleFrameResize, true);
   scrollNode.addEventListener("scroll", handleScroll, { passive: true });
+  scrollNode.addEventListener(MIDDLE_CLICK_SCROLL_UP, handleMiddleClickScrollUp);
   scrollNode.addEventListener("wheel", handleWheel, { passive: true });
   scrollNode.addEventListener("touchmove", handleTouchMove, { passive: true });
   scrollNode.addEventListener("pointerdown", handlePointerDown, { passive: true });
@@ -244,6 +247,7 @@ export function attachTimelineViewport(
       listeners.clear();
       followReleasedListeners.clear();
       scrollNode.removeEventListener("scroll", handleScroll);
+      scrollNode.removeEventListener(MIDDLE_CLICK_SCROLL_UP, handleMiddleClickScrollUp);
       scrollNode.removeEventListener("wheel", handleWheel);
       scrollNode.removeEventListener("touchmove", handleTouchMove);
       scrollNode.removeEventListener("pointerdown", handlePointerDown);

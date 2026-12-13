@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 
 import { ComposerHandleContext } from "../composerHandleContext";
 import { OwnerWindowContext } from "../lib/ownerWindow";
+import { installMiddleClickAutoscroll } from "../lib/middleClickAutoscroll";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
 import type { AppRouter } from "../router";
@@ -97,6 +98,7 @@ function startPopoutWindow(view: Window): () => void {
     moveWorkspaceFocus(direction, undefined, view.document);
   };
   const stops = [
+    installMiddleClickAutoscroll(view),
     startWorkspaceFocusIn(view.document),
     registerCommands(commands, { view }),
     // Capture phase, so the key also leaves widgets that swallow keys, such as the terminal.
