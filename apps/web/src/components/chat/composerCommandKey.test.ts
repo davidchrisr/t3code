@@ -66,7 +66,6 @@ function setup(prompt: string, composerRichTextEnabled: boolean) {
     applyPromptReplacement,
     submitComposer,
     promptSuggestion: null,
-    dismissPromptSuggestion: vi.fn(),
   };
   return {
     input,
@@ -85,6 +84,7 @@ describe.each([false, true])("prompt suggestion keys (rich text: %s)", (richText
     const { input, applyPromptReplacement, submitComposer } = setup("", richText);
     const onKey = composerCommandKeyHandler({ ...input, promptSuggestion: "Run the checks" });
 
+    expect(onKey("Escape", keyEvent("Escape", false))).toBe(false);
     expect(onKey(key, keyEvent(key, false))).toBe(true);
     expect(applyPromptReplacement).toHaveBeenCalledWith(0, 0, "Run the checks");
     expect(submitComposer).not.toHaveBeenCalled();
