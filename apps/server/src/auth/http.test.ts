@@ -13,9 +13,11 @@ import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as Cookies from "effect/http/Cookies";
 import * as Etag from "effect/http/Etag";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -30,6 +32,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import * as SessionStore from "./SessionStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
@@ -245,6 +248,56 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("refreshes a paired browser's cookie on use and expires it after 60 idle days", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      HttpRouter.serve(layerRoutes, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provideMerge(layerEnvironmentAuth),
+        Layer.provide(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+    const sessions = Context.get(services, SessionStore.SessionStore);
+    const client = Context.get(services, HttpClient.HttpClient);
+    const pairing = yield* auth.issuePairingCredential({ scopes: ["orchestration:read"] });
+    const browser = yield* auth.createBrowserSession(pairing.credential, { deviceType: "desktop" });
+    const original = yield* sessions.verify(browser.sessionToken);
+    const check = (token: string) =>
+      client.execute(
+        HttpClientRequest.get("/api/auth/session").pipe(
+          HttpClientRequest.setHeader("cookie", `${sessions.cookieName}=${token}`),
+        ),
+      );
+
+    yield* TestClock.adjust("40 days");
+    const response = yield* check(browser.sessionToken);
+    const cookie = Option.getOrThrow(Cookies.get(response.cookies, sessions.cookieName));
+    const expires = DateTime.add(yield* DateTime.now, { days: 60 });
+    expect(cookie.options?.httpOnly).toBe(true);
+    expect(cookie.options?.expires).toEqual(DateTime.toDate(expires));
+    const body = yield* response.json;
+    expect(body).toMatchObject({
+      authenticated: true,
+      sessionId: original.sessionId,
+      expiresAt: DateTime.formatIso(expires),
+    });
+    expect(body).not.toHaveProperty("sessionToken");
+
+    yield* TestClock.adjust("40 days");
+    expect(yield* (yield* check(browser.sessionToken)).json).toMatchObject({
+      authenticated: false,
+    });
+    const renewed = yield* sessions.verify(cookie.value);
+    expect(renewed.sessionId).toBe(original.sessionId);
+    expect(renewed.scopes).toEqual(original.scopes);
+    yield* TestClock.adjust("20 days");
+    const expired = yield* check(cookie.value);
+    expect(yield* expired.json).toMatchObject({ authenticated: false });
+    expect(Cookies.get(expired.cookies, sessions.cookieName)).toEqual(Option.none());
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

@@ -434,6 +434,15 @@ export class SessionStore extends Context.Service<
       SessionCredentialError | ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+    /** Re-sign a verified pairing cookie without changing the device or its grant. */
+    readonly renewBrowserCookie: (
+      session: Pick<VerifiedSession, "sessionId" | "subject" | "scopes">,
+      expiresAt: DateTime.DateTime,
+      window: Duration.Duration,
+    ) => Effect.Effect<
+      { readonly token: string; readonly expiresAt: DateTime.Utc } | undefined,
+      SessionCredentialError
+    >;
     /**
      * Moves a live session's expiry to `expiresAt` unless it is already within `step` of it, and
      * returns the expiry it now has. None when it is revoked, expired or missing.
@@ -962,6 +971,31 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const renewBrowserCookie: SessionStore["Service"]["renewBrowserCookie"] = Effect.fn(
+    "SessionStore.renewBrowserCookie",
+  )(function* (session, expiresAt, window) {
+    const now = yield* DateTime.now;
+    const deadline = DateTime.add(now, { milliseconds: Duration.toMillis(window) });
+    // Reconnects and multiple tabs can check the same session within seconds.
+    const step = Duration.hours(1);
+    if (DateTime.distance(expiresAt, deadline).pipe(Duration.isLessThan(step))) return;
+    const extended = yield* extend(session.sessionId, deadline, step);
+    if (Option.isNone(extended)) {
+      return yield* new SessionTokenNotRenewableError({ sessionId: session.sessionId });
+    }
+    const token = yield* signClaims({
+      v: 1,
+      kind: "session",
+      sid: session.sessionId,
+      sub: session.subject,
+      scopes: session.scopes,
+      method: "browser-session-cookie",
+      iat: now.epochMilliseconds,
+      exp: extended.value.epochMilliseconds,
+    });
+    return { token, expiresAt: extended.value };
+  });
+
   const renew: SessionStore["Service"]["renew"] = Effect.fn("SessionStore.renew")(
     function* (token, input) {
       const [encodedPayload, signature, extra] = token.split(".");
@@ -1340,6 +1374,7 @@ const make = Effect.gen(function* () {
     legacyCookieName,
     issue,
     renew,
+    renewBrowserCookie,
     extend,
     verify,
     issueWebSocketToken,

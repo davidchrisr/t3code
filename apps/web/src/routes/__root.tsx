@@ -48,6 +48,10 @@ import { SharedTooltipProvider } from "../components/ui/shared-tooltip";
 import { AnchoredToastProvider, ToastProvider } from "../components/ui/toast";
 import { isElectron } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
+import { useLiveRefresh } from "../hooks/useLiveRefresh";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readPrimaryEnvironmentId } from "../state/environments";
+import { environmentSession } from "../state/session";
 import {
   deriveLogicalProjectKeyFromSettings,
   derivePhysicalProjectKeyFromPath,
@@ -71,6 +75,7 @@ import { shouldResumeSnapShotSetupOnStartup } from "../lib/snapShotSetupResume";
 // Confirming a hosted pairing link strips its token from the URL, which reloads the routes; the
 // page must stay on its result instead of falling through to the hosted app.
 let hostedPairingPageOpened = false;
+const COOKIE_REFRESH_INTERVAL_MS = 60 * 60_000;
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
@@ -171,6 +176,25 @@ function RootRouteBranch() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { authGateState } = Route.useRouteContext();
   const primaryEnvironmentAuthenticated = authGateState.status === "authenticated";
+  // A direct browser can stay on one socket for weeks. Only HTTP can refresh its cookie.
+  useLiveRefresh(
+    () => {
+      const id = readPrimaryEnvironmentId();
+      if (id === null) return false;
+      const atom = environmentSession.sessionStateAtom(id);
+      const session = appAtomRegistry.get(atom);
+      if (
+        session.waiting ||
+        (session._tag === "Success" && Date.now() - session.timestamp < COOKIE_REFRESH_INTERVAL_MS)
+      )
+        return false;
+      appAtomRegistry.refresh(atom);
+    },
+    {
+      enabled: primaryEnvironmentAuthenticated && !isElectron,
+      intervalMs: COOKIE_REFRESH_INTERVAL_MS,
+    },
+  );
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
   const isWelcome = /^\/welcome\/?$/.test(pathname);

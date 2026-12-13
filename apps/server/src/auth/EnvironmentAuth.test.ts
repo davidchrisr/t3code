@@ -137,17 +137,26 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
       ),
     );
 
-    it.effect("prefers a bearer token over a stale legacy cookie", () =>
+    it.effect("migrates only the legacy cookie selected for authentication", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
         const sessions = yield* SessionStore.SessionStore;
         const bearer = yield* serverAuth.issueSession();
-        const verified = yield* serverAuth.authenticateHttpRequest({
-          cookies: { [sessions.legacyCookieName ?? "t3_session"]: "stale" },
+        const legacy = sessions.legacyCookieName!;
+        const pairing = yield* serverAuth.issuePairingCredential();
+        const browser = yield* serverAuth.createBrowserSession(pairing.credential, requestMetadata);
+        const migrated = yield* serverAuth.getSessionState({
+          cookies: { [legacy]: browser.sessionToken },
+          headers: {},
+        } as never);
+        expect(migrated.sessionToken).toBe(browser.sessionToken);
+        const verified = yield* serverAuth.getSessionState({
+          cookies: { [legacy]: "stale" },
           headers: { authorization: `Bearer ${bearer.token}` },
         } as never);
 
-        expect(verified.sessionId).toBe(bearer.sessionId);
+        expect(verified.response.sessionId).toBe(bearer.sessionId);
+        expect(verified.sessionToken).toBeUndefined();
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
     );
 
@@ -300,9 +309,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         const { sessionId } = yield* sessions.verify(paired.access_token);
         const pairedAt = (yield* DateTime.now).epochMilliseconds;
         // Listed for the whole renewal window, so an idle device can still be revoked.
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 60 * 24 * 60 * 60 * 1000);
 
-        yield* TestClock.adjust("20 days");
+        yield* TestClock.adjust("40 days");
         const replay = new EnvironmentAuth.ServerAuthInvalidCredentialError({
           dpopFailureReason: "replay",
         });
@@ -310,7 +319,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           .renewAccessToken(paired.access_token, key.thumbprint, Effect.fail(replay))
           .pipe(Effect.flip);
         expect(rejected).toBe(replay);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 30 * 24 * 60 * 60 * 1000);
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 60 * 24 * 60 * 60 * 1000);
 
         const renewed = yield* serverAuth.renewAccessToken(
           paired.access_token,
@@ -320,7 +329,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(renewed.scope).toBe("orchestration:read");
         const verified = yield* sessions.verify(renewed.access_token);
         expect(verified.sessionId).toBe(sessionId);
-        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 50 * 24 * 60 * 60 * 1000);
+        expect(yield* sessionExpiry(sessionId)).toBe(pairedAt + 100 * 24 * 60 * 60 * 1000);
 
         const refused = (token: string, thumbprint: string) =>
           serverAuth
@@ -335,6 +344,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(wrongKey).not.toHaveProperty("credentialFailureReason");
         // Bearer and T3 Connect sessions keep their fixed lifetimes, so unlinking still cuts off.
         const bearer = yield* pair();
+        expect(bearer.expires_in).toBe(30 * 24 * 60 * 60);
         const nonRenewableBearer = yield* refused(bearer.access_token, key.thumbprint);
         expect(nonRenewableBearer._tag).toBe("ServerAuthInvalidCredentialError");
         expect(nonRenewableBearer).not.toHaveProperty("credentialFailureReason");
@@ -361,7 +371,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
 
         // Idle past the window, the device pairs again.
         const idle = yield* pair(key.thumbprint);
-        yield* TestClock.adjust("31 days");
+        yield* TestClock.adjust("60 days");
         expect(yield* refused(idle.access_token, key.thumbprint)).toMatchObject({
           _tag: "ServerAuthInvalidCredentialError",
           credentialFailureReason: "session_expired",
@@ -916,7 +926,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           cookies: { [sessions.cookieName]: exchanged.sessionToken },
           headers: { host: "localhost:13773", origin: "http://localhost:13773" },
         } as never);
-        expect(own.sessionId).toBe(session.sessionId);
+        expect(own.response.sessionId).toBe(session.sessionId);
+        expect(own.sessionToken).toBeUndefined();
 
         const otherPort = yield* Effect.flip(
           post({ origin: "http://localhost:3000", "sec-fetch-site": "same-site" }),
@@ -926,7 +937,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           cookies: { [sessions.cookieName]: exchanged.sessionToken },
           headers: { host: "localhost:13773", origin: "http://localhost:3000" },
         } as never);
-        expect(state.authenticated).toBe(false);
+        expect(state.response.authenticated).toBe(false);
       }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web" }))),
     );
 

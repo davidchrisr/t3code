@@ -95,7 +95,7 @@ const PEER_LINK_RENEWAL_STEP = Duration.days(1);
 // A device pairing with its DPoP key renews the session itself, so the token can be short and
 // the device stays signed in while used. One idle for the whole window pairs again.
 const RENEWABLE_ACCESS_TOKEN_TTL = Duration.hours(1);
-const RENEWABLE_SESSION_WINDOW = Duration.days(30);
+const RENEWABLE_SESSION_WINDOW = Duration.days(60);
 const PAIRING_LINK_SUBJECT = "one-time-token";
 
 export interface McpClientSession {
@@ -513,7 +513,10 @@ export class EnvironmentAuth extends Context.Service<
     readonly getDescriptor: () => Effect.Effect<ServerAuthDescriptor>;
     readonly getSessionState: (
       request: HttpServerRequest.HttpServerRequest,
-    ) => Effect.Effect<AuthSessionState, ServerAuthInternalError>;
+    ) => Effect.Effect<
+      { readonly response: AuthSessionState; readonly sessionToken?: string },
+      ServerAuthInternalError
+    >;
     readonly createBrowserSession: (
       credential: string,
       requestMetadata: AuthClientMetadata,
@@ -918,9 +921,9 @@ export const make = Effect.gen(function* () {
 
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
+    credential: ReturnType<typeof resolveRequestCredential>,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
     const dpopToken = parseDpopToken(request);
-    const credential = resolveRequestCredential(request);
     if (!credential?.token) {
       return Effect.fail(new ServerAuthMissingCredentialError({}));
     }
@@ -968,27 +971,45 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
-    authenticateRequest(request).pipe(
-      Effect.map(
-        (session) =>
-          ({
-            authenticated: true,
-            auth: descriptor,
-            ...authScopeResponse(session.scopes),
-            sessionMethod: session.method,
-            sessionId: session.sessionId,
-            ...(session.expiresAt ? { expiresAt: DateTime.toUtc(session.expiresAt) } : {}),
-          }) satisfies AuthSessionState,
+  const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) => {
+    const credential = resolveRequestCredential(request);
+    return authenticateRequest(request, credential).pipe(
+      Effect.flatMap(
+        Effect.fnUntraced(function* (session) {
+          const renewed =
+            session.method === "browser-session-cookie" &&
+            session.subject === PAIRING_LINK_SUBJECT &&
+            session.expiresAt &&
+            (credential?.source === "cookie" || credential?.source === "legacy-cookie")
+              ? yield* sessions
+                  .renewBrowserCookie(session, session.expiresAt, RENEWABLE_SESSION_WINDOW)
+                  .pipe(mapSessionVerificationErrors)
+              : undefined;
+          const expiresAt = renewed?.expiresAt ?? session.expiresAt;
+          const sessionToken =
+            renewed?.token ??
+            (credential?.source === "legacy-cookie" && session.method === "browser-session-cookie"
+              ? credential.token
+              : undefined);
+          return {
+            response: {
+              authenticated: true,
+              auth: descriptor,
+              ...authScopeResponse(session.scopes),
+              sessionMethod: session.method,
+              sessionId: session.sessionId,
+              ...(expiresAt ? { expiresAt: DateTime.toUtc(expiresAt) } : {}),
+            } satisfies AuthSessionState,
+            ...(sessionToken ? { sessionToken } : {}),
+          };
+        }),
       ),
       Effect.catchIf(isServerAuthCredentialError, () =>
-        Effect.succeed({
-          authenticated: false,
-          auth: descriptor,
-        } satisfies AuthSessionState),
+        Effect.succeed({ response: { authenticated: false, auth: descriptor } }),
       ),
       Effect.withSpan("EnvironmentAuth.getSessionState"),
     );
+  };
 
   // T3 Connect credential issuance, DPoP exchanges and device revocation take turns. Two mints
   // at once would open two requests with one code, and a revoke landing between an exchange
@@ -1054,6 +1075,7 @@ export const make = Effect.gen(function* () {
         .issue({
           method: "browser-session-cookie",
           subject: grant.subject,
+          ...(grant.subject === PAIRING_LINK_SUBJECT ? { ttl: RENEWABLE_SESSION_WINDOW } : {}),
           scopes: grant.scopes,
           ...(previousSession?.method === "browser-session-cookie"
             ? { replaceSessionId: previousSession.sessionId }
@@ -1621,7 +1643,9 @@ export const make = Effect.gen(function* () {
   const authenticateHttpRequest: EnvironmentAuth["Service"]["authenticateHttpRequest"] = (
     request,
   ) =>
-    authenticateRequest(request).pipe(Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"));
+    authenticateRequest(request, resolveRequestCredential(request)).pipe(
+      Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
+    );
 
   const authenticateWebSocketUpgrade: EnvironmentAuth["Service"]["authenticateWebSocketUpgrade"] =
     Effect.fn("EnvironmentAuth.authenticateWebSocketUpgrade")(function* (request, use) {
@@ -1674,7 +1698,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
-      return yield* authenticateRequest(request);
+      return yield* authenticateRequest(request, resolveRequestCredential(request));
     });
 
   /** The expiry of a verified peer link session, moved out when this use finds it a step short. */

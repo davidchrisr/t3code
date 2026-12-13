@@ -304,22 +304,12 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
             const request = yield* HttpServerRequest.HttpServerRequest;
-            const result = yield* serverAuth.getSessionState(request);
-            const credential = EnvironmentAuth.selectRequestCredential(
-              request,
-              sessions.cookieName,
-              sessions.legacyCookieName,
-            );
-            if (
-              credential?.source === "legacy-cookie" &&
-              result.authenticated &&
-              result.sessionMethod === "browser-session-cookie" &&
-              result.expiresAt
-            ) {
+            const { response: result, sessionToken } = yield* serverAuth.getSessionState(request);
+            if (sessionToken && result.expiresAt) {
               yield* appendSessionCookie(
                 request,
                 sessions.cookieName,
-                credential.token,
+                sessionToken,
                 result.expiresAt,
               );
               yield* appendCredentialResponseHeaders;
