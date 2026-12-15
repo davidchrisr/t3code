@@ -160,8 +160,11 @@ import Migration0141 from "./Migrations/141_PendingHandoffIndex.ts";
 import Migration0142 from "./Migrations/142_ThreadWorktreeLookupIndex.ts";
 import Migration0143 from "./Migrations/143_IssueThreadIndex.ts";
 import Migration0144 from "./Migrations/144_ScheduledTaskSendMode.ts";
-import Migration0145 from "./Migrations/145_ComposerStorage.ts";
-import Migration0146 from "./Migrations/146_PromptSuggestions.ts";
+import Migration0145 from "./Migrations/145_SubagentResultTransferIndex.ts";
+import Migration0146 from "./Migrations/146_EffectOutboxPruneIndex.ts";
+import Migration0147 from "./Migrations/147_WorkflowStepThreadIndex.ts";
+import Migration0148 from "./Migrations/148_ComposerStorage.ts";
+import Migration0149 from "./Migrations/149_PromptSuggestions.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -309,8 +312,11 @@ const migrationEntries = [
   [142, "ThreadWorktreeLookupIndex", Migration0142],
   [143, "IssueThreadIndex", Migration0143],
   [144, "ScheduledTaskSendMode", Migration0144],
-  [145, "ComposerStorage", Migration0145],
-  [146, "PromptSuggestions", Migration0146],
+  [145, "SubagentResultTransferIndex", Migration0145],
+  [146, "EffectOutboxPruneIndex", Migration0146],
+  [147, "WorkflowStepThreadIndex", Migration0147],
+  [148, "ComposerStorage", Migration0148],
+  [149, "PromptSuggestions", Migration0149],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -347,9 +353,12 @@ function forkHistory(rows: ReadonlyArray<MigrationRow>, throughId: number) {
       .map((row) => (row.id > id ? { ...row, id: row.id - 1 } : row));
     return { id, history };
   }
-  if (![120, 123, 134, 136].includes(id)) return;
+  if (![120, 123, 134, 136, 145].includes(id)) return;
   const last = rows.at(-1)!;
-  if (last !== composer && !(id === 136 && last.id === 137 && last.name === "PromptSuggestions"))
+  if (
+    last !== composer &&
+    !((id === 136 || id === 145) && last.id === id + 1 && last.name === "PromptSuggestions")
+  )
     return;
   const history = rows.filter((row) => row.id < id);
   if (history.at(-1)?.id === id - 1) return { id, history };
@@ -426,10 +435,20 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 
@@ -459,8 +478,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
           for (let id = 84; id <= current.latest + 1; id++) {
             yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id - 1} WHERE migration_id = ${id}`;
           }
-        } else if (forkId === 136) {
-          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 137 AND name = 'PromptSuggestions'`;
+        } else if (forkId === 136 || forkId === 145) {
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${forkId + 1} AND name = 'PromptSuggestions'`;
         }
       }),
     );

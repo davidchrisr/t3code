@@ -34,7 +34,7 @@ describe("recent thread and panel shortcuts", () => {
           platform,
           context: { terminalFocus: true, isDesktop: true, isWeb: false },
         }),
-        "thread.cycleRecent",
+        "thread.recent.next",
       );
     }
     assert.equal(

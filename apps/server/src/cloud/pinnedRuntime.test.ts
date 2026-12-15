@@ -543,6 +543,31 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     return { baseDir, versionsDir, install };
   });
 
+  it.effect("keeps a reused runtime between preflight and launcher handoff", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* setup([version]);
+      const paths = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        runner: extractingRunner(fs, path),
+        httpClient: releaseHttpClient(""),
+        validate: () => Effect.void,
+      });
+      yield* prunePinnedRuntimes({ baseDir, keep: ["1.2.4"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p42\nftxt\nn/bin/sh\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.isTrue(yield* fs.exists(paths.entryPath));
+    }),
+  );
+
   it.effect("removes only completed runtimes nothing references", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -635,7 +660,7 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
       const alias = path.join(root, "alias");
       yield* Effect.promise(() => NodeFSP.symlink(baseDir, alias, "junction"));
       const shim = path.join(root, "t3.cmd");
-      const target = path.join(alias, "runtime", "versions", "1.0.0", "t3.exe");
+      const target = path.join(alias, "runtime", "fork-versions", "1.0.0", "t3.exe");
       yield* fs.writeFileString(path.join(versionsDir, "1.0.0", "t3.exe"), "");
       yield* fs.writeFileString(shim, `@echo off\r\n"${target}" %*`);
       yield* fs.writeFileString(path.join(baseDir, "runtime", "launchers"), `${shim}\r\n`);
@@ -731,7 +756,7 @@ it.layer(NodeServices.layer)("pointServicePathAtRuntime", (it) => {
     "points only a service child's PATH at its own runtime",
     () =>
       Effect.gen(function* () {
-        const installedPath = "/home/user/.t3/runtime/versions/1.0.0:/usr/bin:/bin";
+        const installedPath = "/home/user/.t3/runtime/fork-versions/1.0.0:/usr/bin:/bin";
         const service = { PATH: installedPath, [SERVICE_LAUNCHER_CONTEXT_ENV]: "{}" };
         const foreground = { PATH: installedPath };
         for (const environment of [service, foreground]) {
@@ -740,7 +765,7 @@ it.layer(NodeServices.layer)("pointServicePathAtRuntime", (it) => {
             Effect.provideService(HostProcess.Environment, environment),
           );
         }
-        assert.equal(service.PATH, "/home/user/.t3/runtime/versions/1.1.0:/usr/bin:/bin");
+        assert.equal(service.PATH, "/home/user/.t3/runtime/fork-versions/1.1.0:/usr/bin:/bin");
         assert.equal(foreground.PATH, installedPath);
       }),
   );

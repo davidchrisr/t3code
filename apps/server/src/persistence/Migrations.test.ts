@@ -17,8 +17,8 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import ComposerStorage from "./Migrations/145_ComposerStorage.ts";
-import PromptSuggestions from "./Migrations/146_PromptSuggestions.ts";
+import ComposerStorage from "./Migrations/148_ComposerStorage.ts";
+import PromptSuggestions from "./Migrations/149_PromptSuggestions.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -41,7 +41,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each([82, 85, 88, 119, 122, 133, 135])(
+  it.effect.each([82, 85, 88, 119, 122, 133, 135, 144])(
     "upgrades a fork database with composer storage and migrations through %s",
     (throughId) =>
       Effect.gen(function* () {
@@ -53,9 +53,9 @@ describe("runMigrations", () => {
           yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id + 1} WHERE migration_id = ${id}`;
         }
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId}, 'ComposerStorage')`;
-        if (throughId === 135) {
+        if (throughId === 135 || throughId === 144) {
           yield* PromptSuggestions;
-          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (137, 'PromptSuggestions')`;
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId + 1}, 'PromptSuggestions')`;
           yield* sql`INSERT INTO orchestration_v2_projection_threads (
             thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json
           ) VALUES ('thread', 'project', 'Title', 'codex', 'full-access', 'default', '2026-01-01', '2026-01-01', '{}')`;
@@ -72,7 +72,7 @@ describe("runMigrations", () => {
         yield* runMigrations();
 
         assert.deepStrictEqual(yield* history, migrationManifest);
-        if (throughId === 135) {
+        if (throughId === 135 || throughId === 144) {
           assert.deepStrictEqual(yield* sql`SELECT text FROM prompt_suggestions`, [
             { text: "Suggestion" },
           ]);

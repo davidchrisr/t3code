@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
+import { mSource } from "gt-react";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
@@ -471,6 +472,39 @@ describe("deriveMessagesTimelineRows", () => {
       expect(computeStableMessagesTimelineRows(settledRows, stable).result).toEqual(settledRows);
     },
   );
+
+  it("formats the compaction label in the app locale", () => {
+    const fixture = makeStreamingTimelineFixture();
+    const last = fixture.visibleTurnItems.at(-1)!;
+    if (last.item.type !== "assistant_message") throw new Error("Expected assistant fixture");
+    const compact = {
+      ...last,
+      item: {
+        ...last.item,
+        type: "compaction" as const,
+        status: "completed" as const,
+        driver: null,
+        beforeTokenCount: 45_600,
+        afterTokenCount: 12_500,
+      },
+    };
+    const rows = deriveMessagesTimelineRows({
+      locale: "de",
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [...fixture.visibleTurnItems.slice(0, -1), compact],
+        optimisticMessages: [],
+        locale: "de",
+      }),
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(rows.find((row) => row.kind === "context-compaction")).toMatchObject({
+      label: "Context compacted 45,6K → 12,5K tokens",
+      tokenCounts: { before: "45,6K", after: "12,5K" },
+    });
+  });
 
   it("rewinds the first visible run to thread start after a rewind", () => {
     const checkpoint = {
@@ -1995,7 +2029,7 @@ describe("v2 run and attempt history", () => {
             : entry,
         ),
       };
-      const parentRunId = timelineTurnFoldRunIdsByEntryId(completedInput).get(
+      const parentRunId = timelineTurnFoldRunIdsByEntryId(completedInput, mSource).get(
         "superseded-assistant-entry",
       );
       expect(parentRunId).toBeDefined();

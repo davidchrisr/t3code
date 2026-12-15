@@ -3,7 +3,7 @@ import {
   countThreadSearchOccurrences,
   findThreadSearchOccurrences,
 } from "@t3tools/shared/threadSearch";
-import { isMacPlatform } from "../../lib/utils";
+import { isMacPlatform, isWindowsPlatform } from "../../lib/utils";
 import { SELECTION_MULTI_CLICK_INTERVAL_MS } from "../../lib/selectionActions";
 import {
   collectWrappedTerminalLinkLine,
@@ -31,8 +31,7 @@ import {
 import symbolsFontUrl from "./fonts/SymbolsNerdFontMono-Regular.woff2?url";
 import { isMonospaceFamily } from "../../appearanceFonts";
 import { observeResize } from "../../lib/observeResize";
-import { msg, onCurrentMessagesChange } from "gt-react";
-import { m } from "../../i18n/messages";
+import { getLocale, getMessages, msg, onLocaleChange } from "gt-react";
 import { ghosttyKeyForCode, ghosttyKeyForEvent } from "./keyCodes";
 import {
   namedClipboardTarget,
@@ -348,7 +347,9 @@ export function terminalLinkAtPositionWithRange(
     const fallback = shorter && contains(shorter) ? linkOf({ kind: "path", ...shorter }) : null;
     return { text: match.text, range, ...(fallback ? { fallback } : {}) };
   };
-  const match = extractTerminalLinks(wrappedLine.text, folder).find(contains);
+  const match = extractTerminalLinks(wrappedLine.text, folder, continuesBelowViewport).find(
+    contains,
+  );
   if (!match || (match.end === wrappedLine.text.length && continuesBelowViewport)) return null;
   return linkOf(match);
 }
@@ -404,7 +405,10 @@ function isTerminalPasteShortcut(
     return event.shiftKey && !event.ctrlKey && !event.metaKey;
   }
   if (!keys.has("v")) return false;
-  return isMacPlatform(platform) ? event.metaKey : event.ctrlKey && event.shiftKey;
+  if (isMacPlatform(platform)) return event.metaKey;
+  // Windows terminals paste on Ctrl+V; Linux terminals keep it for the shell's ^V.
+  if (isWindowsPlatform(platform)) return event.ctrlKey && !event.altKey && !event.metaKey;
+  return event.ctrlKey && event.shiftKey;
 }
 
 // X11/Wayland expects middle-click paste; macOS and Windows use it for autoscroll.
@@ -746,6 +750,7 @@ export class GhosttyTerminalSurface {
     fontFamily: string,
     options: GhosttyTerminalSurfaceOptions,
     private readonly stopObservingI18n: () => void,
+    private readonly clipboardLabels: { input: string; selection: string },
   ) {
     this.mount = mount;
     this.view = mount.ownerDocument.defaultView ?? window;
@@ -836,19 +841,27 @@ export class GhosttyTerminalSurface {
     scrollbarThumb.className =
       "absolute inset-x-px top-0 rounded-[3px] bg-[var(--app-scrollbar-thumb)] transition-[background-color] duration-[120ms] ease-[ease-out] group-hover:bg-[var(--app-scrollbar-thumb-hover)] group-focus-visible:bg-[var(--app-scrollbar-thumb-hover)]";
     scrollbar.append(scrollbarThumb);
-    const updateAccessibleNames = () => {
+    const clipboardLabels = { input: "", selection: "" };
+    const updateAccessibleNames = async () => {
+      const locale = getLocale();
+      const m = await getMessages();
+      if (locale !== getLocale()) return;
       input.setAttribute("aria-label", m(msg("Terminal input")));
+      clipboardLabels.input = m(msg("terminal input"));
+      clipboardLabels.selection = m(msg("terminal selection"));
       scrollbar.setAttribute("aria-label", m(msg("Terminal scrollback")));
     };
-    updateAccessibleNames();
     mount.replaceChildren(canvas, input, scrollbar);
 
     const context = canvas.getContext("2d", { alpha: false });
     if (!context) throw new Error("Canvas 2D is unavailable");
     context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
     context.fillRect(0, 0, canvas.width, canvas.height);
-    const stopObservingI18n = onCurrentMessagesChange(updateAccessibleNames);
+    const stopObservingI18n = onLocaleChange(() => {
+      void updateAccessibleNames();
+    });
     try {
+      await updateAccessibleNames();
       const fontSize = terminalFontSize(options.font?.size);
       try {
         // Load bundled fonts before measuring; fallback metrics would size the wrong grid.
@@ -886,6 +899,7 @@ export class GhosttyTerminalSurface {
         fontFamily,
         options,
         stopObservingI18n,
+        clipboardLabels,
       );
       surface.fit();
       return surface;
@@ -1158,7 +1172,7 @@ export class GhosttyTerminalSurface {
     try {
       await this.pasteFromClipboard(
         // Safari requires the clipboard read to start inside the tap gesture.
-        () => readTextFromClipboard(namedClipboardTarget(m(msg("terminal input")))),
+        () => readTextFromClipboard(namedClipboardTarget(this.clipboardLabels.input)),
         () => {
           accepted = canPaste();
           return accepted;
@@ -1183,7 +1197,7 @@ export class GhosttyTerminalSurface {
     const version = this.touchActionVersion;
     this.clipboardError.hidden = true;
     try {
-      await writeTextToClipboard(text, namedClipboardTarget(m(msg("terminal selection"))));
+      await writeTextToClipboard(text, namedClipboardTarget(this.clipboardLabels.selection));
     } catch (error) {
       if (!this.disposed && this.visible && version === this.touchActionVersion)
         this.showTouchClipboardError(error);

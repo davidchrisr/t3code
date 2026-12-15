@@ -1718,10 +1718,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           }
           host.send(MENU_ACTION_CHANNEL, forwarded.command);
           if (
-            forwarded.command === "thread.cycleRecent" &&
-            !input.control &&
-            !input.meta &&
-            !input.alt
+            ((forwarded.command === "thread.cycleRecent" && !input.meta && !input.alt) ||
+              forwarded.command === "thread.recent.next" ||
+              forwarded.command === "thread.recent.previous") &&
+            !input.control
           ) {
             host.send(MENU_ACTION_CHANNEL, "thread.cycleRecent.end");
           }

@@ -3,8 +3,7 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import type * as Effect from "effect/Effect";
 import { Atom, type AtomRegistry } from "effect/reactivity";
-import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { getMessages, msg } from "gt-react";
 import type { AssistantCitation } from "@t3tools/contracts";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import type { TimelineEntry } from "../../session-logic";
@@ -25,7 +24,8 @@ export function isCitedEntry(entry: TimelineEntry | MessagesTimelineRow, source:
   return source.kind === "html-render"
     ? entry.kind === "html-render" && entry.htmlRender.attachmentId === source.id
     : (entry.kind === "message" && entry.message.id === source.id) ||
-        ((entry.kind === "sent-message" || entry.kind === "proposed-plan") && entry.id === source.id);
+        ((entry.kind === "sent-message" || entry.kind === "proposed-plan") &&
+          entry.id === source.id);
 }
 
 /** Whether the cited response is in the loaded history, after paging toward it. */
@@ -272,9 +272,11 @@ const citedHistoryAtom = Atom.family(
             ? result.value
             : { _tag: "error", message: HISTORY_LOAD_ERROR };
         },
-      }).then((outcome) => {
+      }).then(async (outcome) => {
         if (outcome._tag === "aborted") return;
         if (outcome._tag === "failed") {
+          const m = await getMessages();
+          if (controller.signal.aborted) return;
           toastManager.add({
             type: "warning",
             title: m(outcome.title),

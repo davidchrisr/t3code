@@ -35,11 +35,10 @@ Remap under **Copy Link or Thread** and **Copy Number** in **Settings → Keybin
 
 ## Switch recent threads and maximize the right panel
 
-In the desktop app, press `Ctrl+Tab` to switch to the most recently viewed
-conversation thread. Hold Ctrl and press Tab again to cycle through recent
-threads. Release Ctrl to keep the selected thread. In a web browser, assign a
-shortcut to **Thread: Cycle Recent** in Keybindings; browsers reserve `Ctrl+Tab`
-for their own tabs.
+In the desktop app, tap `Ctrl+Tab` to return to the previous thread. Hold Ctrl
+to see the list, use Tab or Shift+Tab to move, then release Ctrl to open the
+highlighted thread. Press Escape to cancel. Browsers reserve `Ctrl+Tab` for
+their own tabs, so choose a different shortcut for **Recent Threads: Next**.
 
 Use `mod+Alt+F` to maximize the right panel. Press it again to restore its previous
 visibility. A hidden panel opens maximized, then returns to hidden; a visible
@@ -101,9 +100,11 @@ The last matching rule in `keybindings.json` wins, even across different command
 - `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
+- `thread.toggleRead` (unbound by default): Marks the focused thread's latest result read or unread.
 - `chat.citeSelection`: Cites the text selected in an assistant message, like clicking **Cite** (unbound by default).
 - `thread.undo` (`mod+z`): Undoes recent sidebar actions (unpin, settle, snooze, archive, discard draft) within 5 seconds, including consecutive actions of the same kind.
 - `navigation.back` (`mod+[`) / `navigation.forward` (`mod+]`): Moves through visited pages.
+- `thread.recent.next` (`ctrl+tab`) / `thread.recent.previous` (`ctrl+shift+tab`): Switches between recently used threads in this window. A quick press returns to the previous thread; hold Ctrl to see the list, press Tab to move, and release to open (Escape cancels). On by default in the desktop app only, because browsers reserve `Ctrl+Tab`; in a browser, bind another Ctrl shortcut. A binding without Ctrl switches straight to the previous thread.
 - `chat.new` / `chat.newLocal` / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
 
 ## Reserved and platform shortcuts
