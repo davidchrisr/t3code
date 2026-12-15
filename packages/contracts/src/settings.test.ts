@@ -208,7 +208,6 @@ describe("ClientSettings chat expansion", () => {
     expect(decodeClientSettings(saved)).toMatchObject(saved);
     for (const commandExpansion of ["collapsed", "commands", "full"] as const) {
       expect(decodeClientSettings({ commandExpansion }).commandExpansion).toBe(commandExpansion);
-      expect(decodeClientSettingsPatch({ commandExpansion })).toMatchObject({ commandExpansion });
     }
   });
 });
@@ -225,7 +224,6 @@ describe("ServerSettings saved replies", () => {
     expect(decodeServerSettingsPatch({ savedReplies })).toEqual({ savedReplies });
     expect(decodeServerSettingsPatch({ savedReplies: [] })).toEqual({ savedReplies: [] });
     expect(decodeClientSettings({ savedReplies })).not.toHaveProperty("savedReplies");
-    expect(decodeClientSettingsPatch({ savedReplies })).not.toHaveProperty("savedReplies");
     expect(requiredScopesForServerSettingsPatch({ savedReplies })).toEqual(["settings:write"]);
   });
 

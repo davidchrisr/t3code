@@ -17,11 +17,12 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import ComposerStorage from "./Migrations/136_ComposerStorage.ts";
-import { migrationManifest, runMigrations } from "./Migrations.ts";
+import ComposerStorage from "./Migrations/145_ComposerStorage.ts";
+import PromptSuggestions from "./Migrations/146_PromptSuggestions.ts";
+import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
-const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
+const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
 
 const history = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -40,7 +41,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each([82, 85, 88, 119, 122, 133])(
+  it.effect.each([82, 85, 88, 119, 122, 133, 135])(
     "upgrades a fork database with composer storage and migrations through %s",
     (throughId) =>
       Effect.gen(function* () {
@@ -52,6 +53,14 @@ describe("runMigrations", () => {
           yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id + 1} WHERE migration_id = ${id}`;
         }
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId}, 'ComposerStorage')`;
+        if (throughId === 135) {
+          yield* PromptSuggestions;
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (137, 'PromptSuggestions')`;
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json
+          ) VALUES ('thread', 'project', 'Title', 'codex', 'full-access', 'default', '2026-01-01', '2026-01-01', '{}')`;
+          yield* sql`INSERT INTO prompt_suggestions (thread_id, run_id, text) VALUES ('thread', 'run', 'Suggestion')`;
+        }
         yield* sql`INSERT INTO auth_sessions (session_id, subject, method, issued_at, expires_at, scopes)
           VALUES ('session', 'owner', 'browser-session-cookie', '2020-01-01', '2099-01-01', '[]')`;
         yield* sql`INSERT INTO composer_storage_entries (
@@ -63,6 +72,11 @@ describe("runMigrations", () => {
         yield* runMigrations();
 
         assert.deepStrictEqual(yield* history, migrationManifest);
+        if (throughId === 135) {
+          assert.deepStrictEqual(yield* sql`SELECT text FROM prompt_suggestions`, [
+            { text: "Suggestion" },
+          ]);
+        }
         assert.deepStrictEqual(yield* sql`SELECT snippet FROM composer_storage_entries`, [
           { snippet: "Saved prompt" },
         ]);
@@ -138,9 +152,10 @@ describe("runMigrations", () => {
         v2Migrations,
       );
       assert.deepStrictEqual(
-        steps,
+        steps.map((step) => step && { current: step.current, total: step.total }),
         v2Migrations.map((_, index) => ({ current: index + 1, total: v2Migrations.length })),
       );
+      assert.isTrue(steps.some((step) => step?.long));
       assert.deepStrictEqual(loggedSteps, steps);
       assert.isNull(yield* Ref.get(current));
       assert.deepStrictEqual(
@@ -182,16 +197,19 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("still starts after a newer build recorded a later V2 migration", () =>
+  it.effect("rejects unknown migrations but permits a lower partial target", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations();
+      assert.deepStrictEqual(yield* runMigrations({ toMigrationInclusive: 55 }), []);
       yield* sql`
         INSERT INTO effect_sql_migrations (migration_id, name)
         VALUES (${newerMigrationId}, 'NewerV2Migration')
       `;
 
-      assert.deepStrictEqual(yield* runMigrations(), []);
+      const failure = yield* Effect.flip(runMigrations());
+      assert.equal(failure._tag, "MigrationError");
+      assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

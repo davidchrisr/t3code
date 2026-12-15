@@ -28,6 +28,17 @@ export const make = Effect.gen(function* () {
   ) {
     yield* sql.withTransaction(
       Effect.gen(function* () {
+        // Providers can withdraw a draft prediction. A late withdrawal must not
+        // erase the next turn's suggestion.
+        if (suggestion.text === "") {
+          const removed = yield* sql`
+            DELETE FROM prompt_suggestions WHERE thread_id = ${threadId} AND run_id = ${suggestion.runId}
+            RETURNING id
+          `;
+          if (removed.length > 0)
+            yield* sql.afterCommit(PubSub.publish(changes, threadId).pipe(Effect.asVoid));
+          return;
+        }
         // Replacing the row gives it a fresh integer key, keeping eviction in write order.
         const written = yield* sql`
           INSERT OR REPLACE INTO prompt_suggestions (thread_id, run_id, text)

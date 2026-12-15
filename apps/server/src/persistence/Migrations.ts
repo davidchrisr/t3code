@@ -1,15 +1,20 @@
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
-import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
+import {
+  reconciledV2PreviewHistory,
+  reconcileV2PreviewMigration,
+} from "./reconcileV2PreviewMigration.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -146,8 +151,17 @@ import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
 import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
 import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
-import Migration0136 from "./Migrations/136_ComposerStorage.ts";
-import Migration0137 from "./Migrations/137_PromptSuggestions.ts";
+import Migration0136 from "./Migrations/136_DropUnusedNodeAndTurnItemIndexes.ts";
+import Migration0137 from "./Migrations/137_EffectClaimIndex.ts";
+import Migration0138 from "./Migrations/138_ActiveShellIndexDelegatedFrom.ts";
+import Migration0139 from "./Migrations/139_TurnItemFoldPlanningIndexes.ts";
+import Migration0140 from "./Migrations/140_LimitRecoveryWakeIndex.ts";
+import Migration0141 from "./Migrations/141_PendingHandoffIndex.ts";
+import Migration0142 from "./Migrations/142_ThreadWorktreeLookupIndex.ts";
+import Migration0143 from "./Migrations/143_IssueThreadIndex.ts";
+import Migration0144 from "./Migrations/144_ScheduledTaskSendMode.ts";
+import Migration0145 from "./Migrations/145_ComposerStorage.ts";
+import Migration0146 from "./Migrations/146_PromptSuggestions.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -286,11 +300,26 @@ const migrationEntries = [
   [133, "StripStoredToolOutputImageBytes", Migration0133],
   [134, "RefreshLinkLabelSearchText", Migration0134],
   [135, "ScheduledTaskGateScript", Migration0135],
-  [136, "ComposerStorage", Migration0136],
-  [137, "PromptSuggestions", Migration0137],
+  [136, "DropUnusedNodeAndTurnItemIndexes", Migration0136],
+  [137, "EffectClaimIndex", Migration0137],
+  [138, "ActiveShellIndexDelegatedFrom", Migration0138],
+  [139, "TurnItemFoldPlanningIndexes", Migration0139],
+  [140, "LimitRecoveryWakeIndex", Migration0140],
+  [141, "PendingHandoffIndex", Migration0141],
+  [142, "ThreadWorktreeLookupIndex", Migration0142],
+  [143, "IssueThreadIndex", Migration0143],
+  [144, "ScheduledTaskSendMode", Migration0144],
+  [145, "ComposerStorage", Migration0145],
+  [146, "PromptSuggestions", Migration0146],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+
+// Each of these scans or rewrites every turn item, event, or message: 139 took 38s on a 10 GB
+// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139,
+]);
 
 const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
@@ -302,121 +331,106 @@ const makeMigrationLoader = (throughId?: number) =>
   );
 
 const FIRST_V2_MIGRATION_ID = 55;
-const LEGACY_COMPOSER_STORAGE_ID = 83;
-const LEGACY_COMPOSER_STORAGE_LAST_ID = 89;
-const PREVIOUS_COMPOSER_STORAGE_IDS = new Set([120, 123, 134]);
+const manifestNames = new Map<number, string>(migrationManifest);
+export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+type MigrationRow = { readonly id: number; readonly name: string };
 
-type MigrationRecord = { readonly id: number; readonly name: string };
+// Both fork migrations are idempotent. Remove only their old receipts so upstream
+// can claim the IDs and the fork can record its tables again without dropping data.
+function forkHistory(rows: ReadonlyArray<MigrationRow>, throughId: number) {
+  const composer = rows.find((row) => row.name === "ComposerStorage");
+  if (!composer || throughId < composer.id) return;
+  const id = composer.id;
+  if (id === 83 && rows.at(-1)!.id <= 89) {
+    const history = rows
+      .filter((row) => row !== composer)
+      .map((row) => (row.id > id ? { ...row, id: row.id - 1 } : row));
+    return { id, history };
+  }
+  if (![120, 123, 134, 136].includes(id)) return;
+  const last = rows.at(-1)!;
+  if (last !== composer && !(id === 136 && last.id === 137 && last.name === "PromptSuggestions"))
+    return;
+  const history = rows.filter((row) => row.id < id);
+  if (history.at(-1)?.id === id - 1) return { id, history };
+}
 
-export function reconciledComposerStorageHistory(
-  recorded: ReadonlyArray<MigrationRecord>,
-): ReadonlyArray<MigrationRecord> {
-  const legacy = recorded.find(({ id }) => id === LEGACY_COMPOSER_STORAGE_ID);
-  if (legacy?.name !== "ComposerStorage") {
-    const previous = recorded.at(-1);
-    if (previous?.name !== "ComposerStorage" || !PREVIOUS_COMPOSER_STORAGE_IDS.has(previous.id))
-      return recorded;
-    const normalized = recorded.slice(0, -1);
-    return normalized.at(-1)?.id === previous.id - 1 && skippedV2Migrations(normalized).length === 0
-      ? normalized
-      : recorded;
+// A track switch is safe only when this build knows the recorded V2 history. Older
+// databases can have site-local migrations before V2, so those remain warnings.
+export function checkMigrationHistory(
+  recorded: ReadonlyArray<MigrationRow>,
+  throughId = BUILD_MIGRATION_HEAD,
+) {
+  const unknown = recorded.findLast(
+    ({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id),
+  );
+  if (unknown) {
+    return {
+      reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
+    };
   }
 
-  if (recorded.some(({ id }) => id > LEGACY_COMPOSER_STORAGE_LAST_ID)) return recorded;
-  const normalized = recorded.flatMap((row) => {
-    if (row === legacy) return [];
-    return [row.id > legacy.id ? { id: row.id - 1, name: row.name } : row];
-  });
-  // Only the known fork layout can be moved without running already-applied SQL again.
-  return skippedV2Migrations(normalized).length === 0 ? normalized : recorded;
+  // Preview ids move before the migrator skips everything up to the highest recorded id.
+  const previewHistory =
+    throughId < FIRST_V2_MIGRATION_ID ? recorded : reconciledV2PreviewHistory(recorded);
+  if (previewHistory === null) {
+    return {
+      reason:
+        "Cannot upgrade V2 preview with unexpected later migrations. Start the build that wrote this database.",
+    };
+  }
+  const fork = forkHistory(previewHistory, throughId);
+  const history = fork?.history ?? previewHistory;
+  const latest = history.at(-1)?.id ?? 0;
+  const names = new Map(history.map(({ id, name }) => [id, name]));
+  for (const [id, name] of migrationManifest) {
+    if (id < FIRST_V2_MIGRATION_ID || id > latest || (!fork && id > throughId)) continue;
+    const actual = names.get(id);
+    if (actual !== name) {
+      return {
+        reason: `This database's migration history would skip ${id}_${name} (recorded: ${actual ?? "nothing"}). Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+      };
+    }
+  }
+  return { history, latest, preview: previewHistory !== recorded, forkId: fork?.id };
 }
 
-export function skippedV2Migrations(
-  recorded: ReadonlyArray<MigrationRecord>,
-  throughId?: number,
-): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
-  return migrationManifest.flatMap(([id, name]) => {
-    if (
-      id < FIRST_V2_MIGRATION_ID ||
-      id > latestRecordedId ||
-      (throughId !== undefined && id > throughId)
-    )
-      return [];
-    const recordedName = recordedNames.get(id);
-    return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
-  });
-}
-
-// Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
-const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function* (
-  throughId?: number,
-) {
+export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return;
-  const readHistory = sql<MigrationRecord>`SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id`;
-  const reconcile = (history: ReadonlyArray<MigrationRecord>) => {
-    const firstPossibleChange = history.some(
-      ({ id, name }) => id === LEGACY_COMPOSER_STORAGE_ID && name === "ComposerStorage",
-    )
-      ? LEGACY_COMPOSER_STORAGE_ID
-      : (history.at(-1)?.id ?? LEGACY_COMPOSER_STORAGE_ID);
-    return throughId === undefined || throughId >= firstPossibleChange
-      ? reconciledComposerStorageHistory(history)
-      : history;
-  };
-  let recorded = yield* readHistory;
-  if (reconcile(recorded) !== recorded) {
-    recorded = yield* sql.withTransaction(
-      Effect.gen(function* () {
-        const current = yield* readHistory;
-        const normalized = reconcile(current);
-        if (normalized === current) return current;
-
-        const last = current.at(-1);
-        if (last?.name === "ComposerStorage" && PREVIOUS_COMPOSER_STORAGE_IDS.has(last.id)) {
-          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${last.id}`;
-          return normalized;
-        }
-        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${LEGACY_COMPOSER_STORAGE_ID}`;
-        for (const { id } of normalized) {
-          if (id < LEGACY_COMPOSER_STORAGE_ID) continue;
-          yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id} WHERE migration_id = ${id + 1}`;
-        }
-        return normalized;
-      }),
-    );
+  if (tables.length === 0) return { latest: 0, preview: false, forkId: undefined };
+  const recorded = yield* sql<MigrationRow>`
+    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
+  `;
+  const result = checkMigrationHistory(recorded, throughId);
+  if (result.reason !== undefined) {
+    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
   }
-  const skipped = skippedV2Migrations(recorded, throughId);
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  if (skipped.length === 0) return;
-  return yield* new Migrator.MigrationError({
-    kind: "BadState",
-    message: `This database's migration history would skip required schema migrations: ${skipped.join(", ")}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+  const divergent = result.history.flatMap(({ id, name }) => {
+    const expected = manifestNames.get(id);
+    return expected === name ? [] : [`${id}:${name} (this build: ${expected ?? "unknown"})`];
   });
+  if (divergent.length > 0) {
+    yield* Effect.logWarning(
+      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
+    ).pipe(Effect.annotateLogs({ divergent }));
+  }
+  return { latest: result.latest, preview: result.preview, forkId: result.forkId };
 });
 
-const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+export const isDatabaseBusy = (cause: unknown) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
 
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return true;
-  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
-    SELECT
-      MAX(migration_id) AS latestId,
-      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
-    FROM effect_sql_migrations
-  `;
-  const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+// Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
+export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
+  filename: string,
+  options?: { readonly writerWorker: boolean },
+) {
+  yield* checkMigrations().pipe(
+    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+  );
 });
 
 const run = Migrator.make({});
@@ -429,27 +443,33 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
-  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  const includesV2 =
-    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
+  const {
+    latest: latestRecordedId,
+    preview,
+    forkId,
+  } = yield* checkMigrations(toMigrationInclusive);
+  if (forkId !== undefined) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const current = yield* checkMigrations(toMigrationInclusive);
+        if (current.forkId !== forkId) return;
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${forkId} AND name = 'ComposerStorage'`;
+        if (forkId === 83) {
+          for (let id = 84; id <= current.latest + 1; id++) {
+            yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id - 1} WHERE migration_id = ${id}`;
+          }
+        } else if (forkId === 136) {
+          yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 137 AND name = 'PromptSuggestions'`;
+        }
+      }),
+    );
   }
-  const sql = yield* SqlClient.SqlClient;
-  const ledger = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  const [latest] =
-    ledger.length === 0
-      ? []
-      : yield* sql<{
-          readonly id: number | null;
-        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
-  const latestRecordedId = latest?.id ?? 0;
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
+    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  }
+  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
@@ -459,13 +479,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,
@@ -482,24 +505,5 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 
-  const recorded = yield* sql<{
-    readonly migration_id: number;
-    readonly name: string;
-  }>`SELECT migration_id, name FROM effect_sql_migrations`;
-  const manifestNames = new Map<number, string>(migrationEntries.map(([id, name]) => [id, name]));
-  const divergent = recorded.flatMap((row) => {
-    const expected = manifestNames.get(row.migration_id);
-    if (expected === undefined) {
-      return [`${row.migration_id}:${row.name} (unknown to this build)`];
-    }
-    return expected === row.name
-      ? []
-      : [`${row.migration_id}:${row.name} (this build: ${expected})`];
-  });
-  if (divergent.length > 0) {
-    yield* Effect.logWarning(
-      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
-    ).pipe(Effect.annotateLogs({ divergent }));
-  }
   return executedMigrations;
 });
