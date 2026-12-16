@@ -75,7 +75,11 @@ import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import {
+  isSlashCommand,
+  isTriggerAtPromptStart,
+  serializeComposerFileLink,
+} from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -281,6 +285,7 @@ import {
 } from "./ExpandedImagePreview";
 import { cn, isMacPlatform, randomUUID } from "~/lib/utils";
 import {
+  blocksCodexFeedback,
   getComposerPromptLengthValidationMessage,
   getComposerSubmissionValidationMessage,
   isComposerSubmissionBlocked,
@@ -322,7 +327,7 @@ import {
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
-import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import { isVoiceCommand } from "../../voice/voiceAvailability";
 import {
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
@@ -834,6 +839,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     incomingPendingApproval && !heldRequestIds.has(incomingPendingApproval.requestId)
       ? incomingPendingApproval
       : null;
+  const redirectsApproval = pendingApprovals.some(
+    (approval) => !heldRequestIds.has(approval.requestId),
+  );
   const holdingUserInput = incomingPendingUserInputs[0]
     ? heldRequestIds.has(incomingPendingUserInputs[0].requestId)
     : false;
@@ -1092,8 +1100,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ? gt`Attach the interrupted file again or remove it`
           : gt`Attach the interrupted files again or remove them`
         : // A plain send waits for its uploads. Answers and approval redirects need them first.
-          questionAttachmentTarget ||
-            pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId))
+          questionAttachmentTarget || redirectsApproval
           ? attachmentUploadBlockReason(
               {
                 imageIds: [...composerImages, ...composerFiles].map((attachment) => attachment.id),
@@ -1271,7 +1278,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       : (attachmentBlockReason ??
         runtimeModeCeilingDenial ??
         (multipleModelSelections === null ? providerSendBlockReason : null)));
-  const isSendDisabled = sendDisabledReason !== null;
   const savedReplySendDisabled =
     externalSendDisabledReason !== null ||
     runtimeModeCeilingDenial !== undefined ||
@@ -1566,11 +1572,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
-    (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : settings.followUpBehavior;
+  const followUpBehavior = redirectsApproval ? "steer" : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
@@ -1622,15 +1624,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
     !isEditingQueuedMessage;
-  const collapsedComposerPrimaryActionDisabled =
-    phase === "running" ||
-    isSendBusy ||
-    composerSendHeld ||
-    isSendDisabled ||
-    noProviderAvailable ||
-    projectSelectionRequired ||
-    environmentUnavailable !== null ||
-    (!hasMessageToSend && !showResumeAction);
   const collapsedComposerPrimaryActionLabel = composerSendHeld
     ? gt`Sending when ready`
     : showResumeAction
@@ -3073,6 +3066,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   };
   const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
+  const handleSelectFollowUpStable = useStableCallback((action: "queue" | "steer") => {
+    submitComposer(undefined, action, action === followUpBehavior ? undefined : "alternate");
+  });
   const submitCitationAndSend = () => {
     return submitComposer(
       undefined,
@@ -3390,29 +3386,60 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // which is why an answer could not go through, stays beside it.
   const replyTo = composerDraft?.replyTo ?? null;
   // A send waits for compressing images, so they count as attached.
+  const hasFileAttachments =
+    composerImages.length + composerFiles.length + allPreparingComposerImages.length > 0;
   const holdsNoAttachedContext =
-    composerImages.length + composerFiles.length + allPreparingComposerImages.length === 0 &&
+    !hasFileAttachments &&
     composerSendState.sendableTerminalContexts.length === 0 &&
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0 &&
     composerThreadContexts.length === 0 &&
     composerEnvironmentContexts.length === 0;
-  const codexFeedbackOffered = selectedProvider === "codex" && multipleModelSelections === null;
-  const commandRunsLocally = composerRunsDraftLocally({
-    text: prompt,
-    commandText: composerSendState.trimmedPrompt,
-    holdsOnlyText: holdsNoAttachedContext && replyTo === null,
-    sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
-    usageLimits: props.onUsageLimitsCommand !== undefined,
-    codexFeedback: codexFeedbackOffered,
-    freshSession: props.onFreshSession !== undefined,
-  });
-  // `/feedback` runs with a pending reply too, which then stays in the bar.
-  const feedbackRunsLocally =
-    codexFeedbackOffered &&
-    holdsNoAttachedContext &&
-    parseCodexFeedbackCommand(composerSendState.trimmedPrompt) !== null;
-  const draftRunsLocally = commandRunsLocally || feedbackRunsLocally;
+  const draftRunsLocally =
+    isVoiceCommand(prompt) ||
+    blocksCodexFeedback(
+      composerSendState.trimmedPrompt,
+      selectedProvider,
+      multipleModelSelections,
+      providerInstanceEntries,
+    ) ||
+    composerRunsDraftLocally({
+      text: prompt,
+      commandText: composerSendState.trimmedPrompt,
+      holdsOnlyText: holdsNoAttachedContext && replyTo === null,
+      sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
+      usageLimits: props.onUsageLimitsCommand !== undefined,
+      codexFeedback: false,
+      freshSession: props.onFreshSession !== undefined,
+    });
+  const isFollowUp = (phase === "running" || phase === "connecting") && !draftRunsLocally;
+  const sendBlocked =
+    !canOperateThread ||
+    isSendBusy ||
+    composerSendHeld ||
+    primaryActionSendDisabledReason !== null ||
+    primaryActionEnvironmentUnavailable;
+  const collapsedComposerPrimaryActionDisabled =
+    sendBlocked ||
+    (phase === "running" && (!isFollowUp || isEditingQueuedMessage || redirectsApproval)) ||
+    (!hasMessageToSend && !showResumeAction);
+  const onSelectFollowUp =
+    isMobileViewport &&
+    isFollowUp &&
+    canSteer &&
+    !freshSessionArmed &&
+    !(
+      !hasFileAttachments &&
+      isSlashCommand({ text: prompt, attachments: [] }) &&
+      (replyTo === null || collectInlineContextIds(prompt).includes(replyTo.contextId))
+    ) &&
+    !redirectsApproval &&
+    !sendBlocked &&
+    !isEditingQueuedMessage &&
+    !activePendingProgress &&
+    hasMessageToSend
+      ? handleSelectFollowUpStable
+      : undefined;
   const replyBannerItems: readonly ComposerBannerStackItem[] = replyTo
     ? [
         {
@@ -4837,6 +4864,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   runId={activeThread?.runtime?.activeRunId ?? null}
                   hasSendableContent={hasMessageToSend}
                   isEditingQueuedMessage={isEditingQueuedMessage}
+                  onSelectFollowUp={onSelectFollowUp}
                   onInterrupt={handleInterruptPrimaryActionStable}
                 >
                   <button
@@ -5134,7 +5162,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     compact={isComposerPrimaryActionsCompact}
                     canOperateThread={canOperateThread}
                     pendingAction={pendingPrimaryAction}
-                    isRunning={(phase === "running" || phase === "connecting") && !draftRunsLocally}
+                    isRunning={isFollowUp}
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
@@ -5152,6 +5180,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     preserveComposerFocusOnPointerDown={isMobileViewport}
                     isEditingQueuedMessage={isEditingQueuedMessage}
                     onSubmitMessage={handleSubmitMessageStable}
+                    onSelectFollowUp={onSelectFollowUp}
                     onResume={onResume}
                     onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
                     onInterrupt={handleInterruptPrimaryActionStable}

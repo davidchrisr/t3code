@@ -1,4 +1,5 @@
-import { memo, useEffect, useState, type MouseEventHandler, type ReactNode } from "react";
+import { ContextMenu } from "@base-ui/react/context-menu";
+import { memo, useEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
@@ -16,6 +17,8 @@ import { cn, isMacPlatform } from "~/lib/utils";
 import { useShortcutModifierState } from "../../shortcutModifierState";
 import { StageBackdropButtonArt, useSidebarStageBackdropVariant } from "../SidebarStageBackdrop";
 import { Button } from "../ui/button";
+import { MenuItem, MenuPopup } from "../ui/menu";
+import { composerFloatingLayerProps } from "./composerEventScope";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -31,6 +34,8 @@ interface PendingActionState {
   isResponding: boolean;
   isComplete: boolean;
 }
+
+type SelectFollowUp = (action: "queue" | "steer") => void;
 
 interface ComposerPrimaryActionsProps {
   /** Footer controls (dictation) that always sit right before the primary button. */
@@ -58,6 +63,7 @@ interface ComposerPrimaryActionsProps {
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
   onSubmitMessage?: MouseEventHandler<HTMLButtonElement>;
+  onSelectFollowUp?: SelectFollowUp | undefined;
   onResume?: () => void;
   onPreviousPendingQuestion: () => void;
   onInterrupt: () => void;
@@ -187,6 +193,44 @@ function StopGenerationButton({
   );
 }
 
+function FollowUpMenu({ children, onSelect }: { children: ReactNode; onSelect: SelectFollowUp }) {
+  const gt = useGT();
+  const held = useRef(false);
+  return (
+    <ContextMenu.Root
+      onOpenChange={(open) => {
+        if (open) held.current = true;
+      }}
+    >
+      <ContextMenu.Trigger
+        render={<span className="inline-flex shrink-0" />}
+        onPointerDownCapture={() => {
+          held.current = false;
+        }}
+        onClickCapture={(event) => {
+          // A touch release can synthesize a click on the original submit button.
+          if (held.current && event.detail !== 0) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}
+      >
+        {children}
+      </ContextMenu.Trigger>
+      <MenuPopup {...composerFloatingLayerProps} side="top" align="end">
+        <MenuItem density="touch" onClick={() => onSelect("queue")}>
+          <ListPlusIcon aria-hidden="true" />
+          {gt`Queue message`}
+        </MenuItem>
+        <MenuItem density="touch" onClick={() => onSelect("steer")}>
+          <CornerUpRightIcon aria-hidden="true" />
+          {gt`Steer message`}
+        </MenuItem>
+      </MenuPopup>
+    </ContextMenu.Root>
+  );
+}
+
 /** The collapsed mobile composer's Stop, shown in place of `children` while a turn can be stopped. */
 export function CollapsedComposerStopAction({
   children,
@@ -196,6 +240,7 @@ export function CollapsedComposerStopAction({
   runId,
   hasSendableContent,
   isEditingQueuedMessage,
+  onSelectFollowUp,
   onInterrupt,
 }: {
   children: ReactNode;
@@ -205,6 +250,7 @@ export function CollapsedComposerStopAction({
   runId: string | null;
   hasSendableContent: boolean;
   isEditingQueuedMessage: boolean;
+  onSelectFollowUp?: SelectFollowUp | undefined;
   onInterrupt: () => void;
 }) {
   const [stopPhase, setStopPhase] = useStopPhase({ runId, canInterrupt, canOperateThread });
@@ -218,7 +264,13 @@ export function CollapsedComposerStopAction({
   ) {
     return (
       <span className="contents" onClickCapture={guardLandedClick}>
-        {children}
+        {onSelectFollowUp && stopPhase !== "landed" ? (
+          <FollowUpMenu key={runId} onSelect={onSelectFollowUp}>
+            {children}
+          </FollowUpMenu>
+        ) : (
+          children
+        )}
       </span>
     );
   }
@@ -264,6 +316,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
   onSubmitMessage,
+  onSelectFollowUp,
   onResume,
   onPreviousPendingQuestion,
   onInterrupt,
@@ -500,12 +553,17 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     </button>
   );
 
-  const submit = (
-    <Tooltip key="submit">
-      <TooltipTrigger render={<span className="inline-flex" />}>{sendButton}</TooltipTrigger>
-      <TooltipPopup>{submitTooltip}</TooltipPopup>
-    </Tooltip>
-  );
+  const submit =
+    onSelectFollowUp && stopPhase !== "landed" ? (
+      <FollowUpMenu key={runId} onSelect={onSelectFollowUp}>
+        {sendButton}
+      </FollowUpMenu>
+    ) : (
+      <Tooltip key="submit">
+        <TooltipTrigger render={<span className="inline-flex" />}>{sendButton}</TooltipTrigger>
+        <TooltipPopup>{submitTooltip}</TooltipPopup>
+      </Tooltip>
+    );
   if (compactTokens === null || hideCompactToggle) {
     return withStopButton(
       <>

@@ -1,7 +1,7 @@
 import "~/index.css";
 
 import type { ComponentProps } from "react";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
 
@@ -146,6 +146,43 @@ it("keeps a pending stop when the run id clears and resets it for a different ru
   expect(screen.getByRole("button", { name: "Stopping", exact: true }).element()).toBeDisabled();
   await screen.rerender(<ComposerPrimaryActions {...props} runId="second" />);
   expect(screen.getByRole("button", { name: "Stop generation" }).element()).toBeEnabled();
+});
+
+it("offers a follow-up on hold without also sending the default on release", async () => {
+  const props = setup();
+  const onSelect = vi.fn();
+  const submit = vi.fn();
+  await using screen = await render(
+    <form
+      onSubmit={(event) => {
+        event.preventDefault();
+        submit();
+      }}
+    >
+      <ComposerPrimaryActions {...props} hasSendableContent onSelectFollowUp={onSelect} />
+    </form>,
+  );
+  using _timers = fakeTimers();
+  const button = screen.getByRole("button", { name: "Steer message" }).element();
+  await userEvent.click(screen.getByRole("button", { name: "Steer message" }));
+  expect(props.onSubmitMessage).toHaveBeenCalledTimes(1);
+  expect(onSelect).not.toHaveBeenCalled();
+  props.onSubmitMessage.mockClear();
+  submit.mockClear();
+  const touch = new Touch({ identifier: 1, target: button, clientX: 20, clientY: 100 });
+  await act(() => {
+    button.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [touch] }));
+    vi.advanceTimersByTime(500);
+  });
+  await act(() => {
+    button.dispatchEvent(new TouchEvent("touchend", { bubbles: true }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  });
+  expect(props.onSubmitMessage).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+  expect(onSelect).not.toHaveBeenCalled();
+  await page.getByRole("menuitem", { name: "Queue message" }).click();
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("queue");
 });
 
 it("submits once without moving editor focus when compatibility mouse events follow a tap", async () => {
