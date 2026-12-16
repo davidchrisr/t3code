@@ -1,5 +1,4 @@
 import type { ReadAloudHighlight } from "@t3tools/client-runtime/read-aloud";
-import { fileLinkLabelParts } from "@t3tools/shared/fileLinks";
 import {
   readAloudFileParts,
   readAloudShownText,
@@ -442,14 +441,14 @@ type SpokenText = {
 
 /**
  * The stretches of a text node that are spoken. A file's chip or path holds its name and lines
- * among text that is not said, such as a folder or the chip's `L`, which no cue counts.
+ * among text that is not said, such as a folder, which no cue counts.
  */
 function spokenParts(node: Text, block: HTMLElement) {
   const parent = node.parentElement;
   const chip = parent?.closest<HTMLElement>(FILE_CHIP_SELECTOR);
   if (chip && block.contains(chip))
     return "spokenFile" in chip.dataset && parent?.matches(FILE_LABEL_SELECTOR)
-      ? fileLinkLabelParts(node.data)
+      ? (readAloudFileParts(node.data) ?? [{ start: 0, end: node.length }])
       : [];
   const unspoken = parent?.closest(UNSPOKEN_SELECTOR);
   if (unspoken && block.contains(unspoken)) return [];

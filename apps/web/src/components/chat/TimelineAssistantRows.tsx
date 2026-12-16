@@ -8,7 +8,6 @@ import {
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
-import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
@@ -26,7 +25,6 @@ import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
@@ -53,14 +51,16 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
       {row.showFinalResponseDivider &&
       !row.assistantCopyStreaming &&
       !row.message.voiceTranscript ? (
-        <div role="separator" aria-label="Final response" className="mb-3 mt-5 select-none">
-          <TimelineSystemDivider label="Final response" />
+        <div role="separator" aria-label={gt`Final response`} className="mb-3 mt-5 select-none">
+          <TimelineSystemDivider label={gt`Final response`} />
         </div>
       ) : null}
       <div className="relative min-w-0 px-1 py-0.5">
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         {row.message.voiceTranscript ? (
-          <p className="mb-1 text-xs text-muted-foreground"><T>Voice transcript</T></p>
+          <p className="mb-1 text-xs text-muted-foreground">
+            <T>Voice transcript</T>
+          </p>
         ) : null}
         <div
           data-thread-find-text="true"
@@ -85,15 +85,6 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               renderInsights
               previewMarkdownFences
               cwd={ctx.markdownCwd}
-              agentDirectories={() =>
-                ctx.threadRef && row.projectedItem && ctx.markdownCwd
-                  ? agentWorkingDirectories(
-                      readThreadTurnItems(ctx.threadRef),
-                      row.projectedItem,
-                      ctx.markdownCwd,
-                    )
-                  : []
-              }
               threadRef={ctx.threadRef ?? undefined}
               isStreaming={Boolean(row.message.streaming)}
               streamingId={row.message.id}

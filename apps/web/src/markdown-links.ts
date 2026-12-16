@@ -1,5 +1,5 @@
 import { isLocalEditorFileUrl } from "@t3tools/contracts";
-import { fileBasename, isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { fileBasename, workspaceRelativeFilePath } from "@t3tools/shared/path";
 import {
   inlineCodeFilePathCandidate,
   isRelativeFilePath,
@@ -14,7 +14,6 @@ import { isTerminalLinkActivation } from "./terminal-links";
 
 export interface MarkdownFileLinkMeta {
   filePath: string;
-  workspaceLookupPath: string | null;
   targetPath: string;
   displayPath: string;
   workspaceRelativePath: string | null;
@@ -143,7 +142,6 @@ function resolveMarkdownFileLinkMetaUncached(
   const resolved = resolveMarkdownFileLink(href, cwd, baseDir, homeDirectory);
   if (!resolved) return null;
   const {
-    sourcePath,
     targetPath,
     position: { path, ...lines },
   } = resolved;
@@ -154,11 +152,5 @@ function resolveMarkdownFileLinkMetaUncached(
     workspaceRelativePath: workspaceRelativeFilePath(path, cwd),
     basename: fileBasename(path),
     ...lines,
-    workspaceLookupPath:
-      !isAbsolutePath(sourcePath) &&
-      baseDir !== undefined &&
-      workspaceRelativeFilePath(baseDir, cwd) === "."
-        ? sourcePath
-        : null,
   };
 }

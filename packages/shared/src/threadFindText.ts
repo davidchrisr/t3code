@@ -5,19 +5,13 @@ import {
   formatProviderSkillDisplayName,
   type InlineSkill,
 } from "./inlineSkills.ts";
-import { renderCodexInlineDirectivesAsMarkdown } from "./codexMarkdownDirectives.ts";
 import {
   artifactTemplateFromHastProperties,
   codexArtifactTemplatePresentationLabel,
 } from "./codexArtifactTemplates.ts";
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "./fileLinks.ts";
 import {
   classifyMarkdownImageSource,
   isMarkdownFileLinkLabel,
-  encodeMarkdownLinkBoundaryWhitespace,
-  extractMarkdownLinkHrefs,
-  extractInlineCodeSpans,
-  inlineCodeFilePathCandidate,
   resolveMarkdownFileLink,
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
@@ -44,7 +38,6 @@ import {
   CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS,
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
   chatMarkdownImageSource,
-  decodeMarkdownLinkEscapes,
   type ChatMarkdownImageProperties,
 } from "./markdownPipeline.ts";
 
@@ -106,7 +99,6 @@ interface TextTree {
     readonly className?: unknown;
     readonly href?: unknown;
     readonly alt?: unknown;
-    readonly dataInlineCode?: unknown;
     readonly dataBareDrivePath?: unknown;
   };
   readonly children?: ReadonlyArray<TextTree>;
@@ -178,23 +170,6 @@ function markdownThreadFindText(
       : insightProcessor
     : processor;
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
-  const resolvedPaths = (hrefs: string[]) =>
-    hrefs.flatMap((href) => {
-      const resolved = resolveMarkdownFileLink(href, cwd, cwd, homeDirectory);
-      return resolved ? [resolved.position.path] : [];
-    });
-  const paths = [
-    ...resolvedPaths(
-      extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true })).map(
-        (href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true),
-      ),
-    ),
-    // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
-    ...resolvedPaths(
-      extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
-    ).filter((path) => windowsDrivePaths !== false || !isWindowsDrivePath(path)),
-  ];
-  const parentSuffixes = buildFileLinkParentSuffixByPath(paths);
   const segments: string[] = [];
   let text = "";
   let trimFloor = 0;
@@ -251,18 +226,11 @@ function markdownThreadFindText(
             candidate = authoredSrc;
           }
         }
-      } else if (
-        node.tagName === "code" &&
-        !inPre &&
-        !inAnchor &&
-        (!userMessage || node.properties?.dataInlineCode !== undefined)
-      ) {
-        candidate = inlineCodeFilePathCandidate(labelText(node));
       }
       let resolved = candidate ? resolveMarkdownFileLink(candidate, cwd, cwd, homeDirectory) : null;
-      // Chat shows inline and prose `C:\x` as written on a host that cannot open drive paths.
+      // Chat shows prose `C:\x` as written on a host that cannot open drive paths.
       if (
-        (node.tagName === "code" || node.properties?.dataBareDrivePath !== undefined) &&
+        node.properties?.dataBareDrivePath !== undefined &&
         windowsDrivePaths === false &&
         resolved &&
         isWindowsDrivePath(resolved.position.path)
@@ -276,7 +244,9 @@ function markdownThreadFindText(
         } else if (node.tagName === "img" && inAnchor) {
           // A chip inside a link would nest links, so ChatMarkdown shows the alt text instead.
           text += String(node.properties?.alt ?? "") || fileBasename(resolved.position.path);
-        } else text += fileLinkLabel(resolved.position, parentSuffixes);
+        } else if (node.tagName === "img") {
+          text += String(node.properties?.alt ?? "") || candidate;
+        } else text += labelText(node) || candidate;
         return;
       }
     }

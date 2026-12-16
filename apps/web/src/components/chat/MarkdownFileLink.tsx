@@ -17,7 +17,6 @@ import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextM
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
-import type { markdownFileCopyPaths } from "../../markdownFileHostPath";
 import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -31,7 +30,6 @@ import {
 } from "./MarkdownFileLink.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { WorkspaceEntryTooltip } from "./WorkspaceEntryIcon";
-import { focusedClipboard } from "../../threadPopoutStore";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 
 interface MarkdownFileLinkProps {
@@ -54,7 +52,6 @@ interface MarkdownFileLinkProps {
   /** Opens the file in the thread's diff, or null when no turn changed it. */
   resolveOpenInDiff?: (() => (() => void) | null) | undefined;
   resolveDragPath: () => Promise<string>;
-  resolveCopyPaths: () => Promise<ReturnType<typeof markdownFileCopyPaths>>;
   openInEditorMenuLabel: string;
   onOpenInBrowser?: (() => Promise<AtomCommandResult<unknown, unknown>>) | undefined;
   onOpenMedia?: (() => void) | undefined;
@@ -90,7 +87,6 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   onReveal,
   revealLabel,
   onDownload,
-  resolveCopyPaths,
   resolveDragPath,
   children,
 }: MarkdownFileLinkProps) {
@@ -224,22 +220,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     })();
   };
 
-  const handleCopy = (resolveValue: () => Promise<string>, title: string) => {
+  const handleCopy = ({ id, value }: ReturnType<typeof markdownFileCopyMenuItems>[number]) => {
+    const title = id === "copy-relative" ? "Relative path" : "Full path";
     const failureTitle =
-      title === "Relative path" ? gt`Failed to copy relative path` : gt`Failed to copy full path`;
-    const value = resolveValue().then((text) => formatFilePathForClipboard(text, targetPath));
-    // Start the write before workspace lookup finishes so Safari retains the user gesture.
-    const write = !focusedClipboard()?.writeText
-      ? // Plain http has no async clipboard; the helper falls back to a copy command.
-        value.then((text) => writeTextToClipboard(text))
-      : typeof focusedClipboard().write === "function" && typeof ClipboardItem !== "undefined"
-        ? focusedClipboard().write([
-            new ClipboardItem({
-              "text/plain": value.then((text) => new Blob([text], { type: "text/plain" })),
-            }),
-          ])
-        : value.then((text) => focusedClipboard().writeText(text));
-    void Promise.all([write, value]).catch((error) => {
+      id === "copy-relative" ? gt`Failed to copy relative path` : gt`Failed to copy full path`;
+    void writeTextToClipboard(formatFilePathForClipboard(value, targetPath)).catch((error) => {
       reportMarkdownActionFailure(
         { operation: "copy-file-path", target: targetPath, copyTarget: title },
         error,
@@ -311,15 +296,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onDownload?.();
         return;
       }
-      if (clicked === "copy-relative" || clicked === "copy-full") {
-        handleCopy(
-          () =>
-            resolveCopyPaths().then((paths) =>
-              clicked === "copy-relative" ? paths.relativePath : paths.fullPath,
-            ),
-          clicked === "copy-relative" ? "Relative path" : "Full path",
-        );
-      }
+      const copyItem = copyItems.find((item) => item.id === clicked);
+      if (copyItem) handleCopy(copyItem);
     } catch (cause) {
       reportMarkdownActionFailure(
         { operation: "show-file-context-menu", target: targetPath },
@@ -375,11 +353,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   };
 
   const tooltipContent = (
-    <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
+    <WorkspaceEntryTooltip path={iconPath} label={label} environmentId={environmentId} />
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,
-    contentKey: `${iconPath}\u0000${targetPath}`,
+    contentKey: `${iconPath}\u0000${label}`,
     variant: "path",
   });
   const chip = hasPrimaryAction ? (
@@ -487,7 +465,6 @@ function areMarkdownFileLinkPropsEqual(
     previous.onOpenInBrowser === next.onOpenInBrowser &&
     previous.onOpenMedia === next.onOpenMedia &&
     previous.onReveal === next.onReveal &&
-    previous.resolveCopyPaths === next.resolveCopyPaths &&
     previous.resolveDragPath === next.resolveDragPath &&
     previous.revealLabel === next.revealLabel &&
     previous.onDownload === next.onDownload &&

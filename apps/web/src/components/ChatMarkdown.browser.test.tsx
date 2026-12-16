@@ -811,7 +811,7 @@ describe("ChatMarkdown workspace file opens", () => {
 });
 
 describe("ChatMarkdown media previews", () => {
-  it("previews a media link from the agent's working directory it names", async () => {
+  it("uses the exact relative media target under the thread directory", async () => {
     setup();
     const threadRef = { environmentId: EnvironmentId.make("media"), threadId: ThreadId.make("t") };
     filesystemMetadata.mockImplementation(async ({ input }: { input: { paths: string[] } }) =>
@@ -822,7 +822,6 @@ describe("ChatMarkdown media previews", () => {
     await using screen = await renderText("[Shot](shot.png)", {
       cwd: "/repo",
       threadRef,
-      agentDirectories: () => ["/agent"],
     });
     contextMenuChoice.value = "preview-media";
     await act(async () =>
@@ -834,7 +833,7 @@ describe("ChatMarkdown media previews", () => {
     await vi.waitFor(() =>
       expect(workspaceSearch).toHaveBeenCalledWith({
         environmentId: threadRef.environmentId,
-        input: { resource: expect.objectContaining({ path: "/agent/shot.png" }) },
+        input: { resource: expect.objectContaining({ path: "/repo/shot.png" }) },
       }),
     );
   });
@@ -893,13 +892,13 @@ describe("ChatMarkdown inline code selection", () => {
     expect(selections).toEqual(lines);
   });
 
-  it("selects the whole line on triple-click beside a desktop-draggable inline-code file chip", async () => {
+  it("selects the whole line on triple-click beside a desktop-draggable file link", async () => {
     setup();
     // Desktop on macOS and Windows makes local file chips draggable for native file drags.
     nativeFileDrag.enabled = true;
     filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
     await using screen = await renderText(
-      "The template (`config/app.yaml.example`) and two docs still say 5 fps.",
+      "The template ([app.yaml.example](config/app.yaml.example)) and two docs still say 5 fps.",
       {
         threadRef: {
           environmentId: EnvironmentId.make("workspace"),
@@ -1590,9 +1589,37 @@ describe("ChatMarkdown Windows file links", () => {
   });
 });
 
-describe("ChatMarkdown inline code paths of another OS", () => {
+describe("ChatMarkdown file paths", () => {
   const windowsPath = String.raw`C:\Users\alice\Downloads\report.pdf`;
   const posixPath = "/home/alice/notes/plan.md";
+
+  it("keeps the written path on chips and follows explicit link destinations", async () => {
+    setup();
+    const paths = ["pm.log", "tmp/pm.log", "/tmp/pm.log", "src/file.ts:12"];
+    const text = paths.map((path) => `\`${path}\``).join(" and ") + " and [pm.log](docs/pm.log)";
+    await using screen = await renderText(text, {
+      threadRef: {
+        environmentId: EnvironmentId.make("workspace"),
+        threadId: ThreadId.make("thread"),
+      },
+    });
+    await vi.waitFor(() => {
+      const chips = [...screen.container.querySelectorAll(".chat-markdown-file-link")];
+      expect(screen.container.querySelector("code")?.textContent).toBe("pm.log");
+      expect(chips.map((chip) => chip.textContent)).toEqual([
+        "tmp/pm.log",
+        "/tmp/pm.log",
+        "src/file.ts:12",
+        "pm.log",
+      ]);
+      expect(chips.map((chip) => chip.getAttribute("href"))).toEqual([
+        "/tmp/project/tmp/pm.log",
+        "/tmp/pm.log",
+        "/tmp/project/src/file.ts:12",
+        "/tmp/project/docs/pm.log",
+      ]);
+    });
+  });
 
   it.each([
     // A Linux host cannot reach `C:\…`; the reply names a file on another machine.
@@ -1601,7 +1628,7 @@ describe("ChatMarkdown inline code paths of another OS", () => {
     { host: "host-windows", chips: [windowsPath, posixPath] },
     // Older servers do not say, so their chips stay.
     { host: "host-older", chips: [windowsPath, posixPath] },
-  ])("links on $host: $chips", async ({ host, chips }) => {
+  ])("links inline paths on $host: $chips", async ({ host, chips }) => {
     setup();
     await using screen = await renderText(`See \`${windowsPath}\` and \`${posixPath}\`.`, {
       cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
@@ -1649,10 +1676,9 @@ describe("ChatMarkdown inline code paths of another OS", () => {
   });
 
   it.each([
-    // Unlinked `C:\…` code does not make a chip with the same name show its folder.
-    { host: "host-linux", labels: ["app.ts"] },
-    { host: "host-windows", labels: ["app.ts · ci/src", "app.ts · project/src"] },
-    { host: "host-older", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+    { host: "host-linux", labels: ["src/app.ts"] },
+    { host: "host-windows", labels: ["C:\\ci\\src\\app.ts", "src/app.ts"] },
+    { host: "host-older", labels: ["C:\\ci\\src\\app.ts", "src/app.ts"] },
   ])("names chips on $host: $labels", async ({ host, labels }) => {
     setup();
     await using screen = await renderText("See `C:\\ci\\src\\app.ts` and `src/app.ts`.", {

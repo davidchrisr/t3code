@@ -2273,9 +2273,8 @@ code {
 .chat-markdown-file-link {
   display: inline-block;
   user-select: text;
-  overflow-x: clip;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Italic ink overhangs the content box; the clip stops at the padding edge, so padding makes
@@ -2304,6 +2303,7 @@ code {
 
 .chat-markdown-file-link > [data-slot="context-chip-label"] {
   display: inline;
+  white-space: inherit;
 }
 
 /* File links and context chips own their color and focus ring. */

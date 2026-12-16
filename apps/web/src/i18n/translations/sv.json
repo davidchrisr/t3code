@@ -11463,6 +11463,7 @@
   "7c4076aaba473d60": "Flera modeller kräver en ny tråd i ett Git-projekt. Var och en får sin egen worktree.",
   "84c79b5ed7054100": "Det köade meddelandet uppdaterades inte",
   "e18c29458a24c692": "Ett köat meddelande kan inte flyttas till en sidochatt. Ta bort /side eller /btw för att spara det.",
+  "737f8b985cbdb51f": "Slutligt svar",
   "b61c9e825ffa9cef": "Ta bort bilagorna innan du kör /voice eller använd röstknappen för att behålla utkastet.",
   "b1f69b77c43be6d9": "Det går inte att skicka feedback till Codex.",
   "7d90f8c7db46c3e9": "Välj ett projekt först",

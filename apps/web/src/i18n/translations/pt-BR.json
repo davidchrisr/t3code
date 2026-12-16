@@ -11539,6 +11539,7 @@
   "7c4076aaba473d60": "Vários modelos exigem uma nova thread em um projeto Git. Cada um ganha o próprio worktree.",
   "84c79b5ed7054100": "Mensagem na fila não atualizada",
   "e18c29458a24c692": "Uma mensagem na fila não pode ir para um chat paralelo. Remova /side ou /btw para salvá-la.",
+  "737f8b985cbdb51f": "Resposta final",
   "b61c9e825ffa9cef": "Remova os anexos antes de executar /voice ou use o botão de voz para manter este rascunho.",
   "b1f69b77c43be6d9": "O envio de feedback ao Codex está desativado.",
   "7d90f8c7db46c3e9": "Escolha um projeto primeiro",

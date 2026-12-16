@@ -11332,6 +11332,7 @@
   "7c4076aaba473d60": "Multiple models need a new thread in a Git project. Each gets its own worktree.",
   "84c79b5ed7054100": "Queued message not updated",
   "e18c29458a24c692": "A queued message can't move to a side chat. Remove /side or /btw to save it.",
+  "737f8b985cbdb51f": "Final response",
   "b61c9e825ffa9cef": "Remove attachments before running /voice, or use the voice button to keep this draft.",
   "b1f69b77c43be6d9": "Codex feedback uploads are disabled.",
   "7d90f8c7db46c3e9": "Choose a project first",

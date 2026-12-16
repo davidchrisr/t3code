@@ -11503,6 +11503,7 @@
   "7c4076aaba473d60": "Varios modelos necesitan un hilo nuevo en un proyecto Git. Cada uno tiene su propio worktree.",
   "84c79b5ed7054100": "Mensaje en cola no actualizado",
   "e18c29458a24c692": "Un mensaje en cola no puede pasar a un chat lateral. Quita /side o /btw para guardarlo.",
+  "737f8b985cbdb51f": "Respuesta final",
   "b61c9e825ffa9cef": "Quita los archivos adjuntos antes de ejecutar /voice o usa el botón de voz para conservar este borrador.",
   "b1f69b77c43be6d9": "El envío de comentarios a Codex está desactivado.",
   "7d90f8c7db46c3e9": "Elige primero un proyecto",
