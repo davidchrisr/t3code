@@ -1,7 +1,35 @@
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+} from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { isComposerSubmissionBlocked, submitComposerDraft } from "./composerSubmission";
+import {
+  blocksCodexFeedback,
+  isComposerSubmissionBlocked,
+  submitComposerDraft,
+} from "./composerSubmission";
+
+it("keeps /feedback local whenever any actual target is Codex", () => {
+  const codex = {
+    instanceId: ProviderInstanceId.make("work"),
+    driverKind: ProviderDriverKind.make("codex"),
+  };
+  const other = {
+    instanceId: ProviderInstanceId.make("personal"),
+    driverKind: ProviderDriverKind.make("claudeAgent"),
+  };
+  const providers = [codex, other];
+  const a = createModelSelection(other.instanceId, "a");
+  const b = createModelSelection(other.instanceId, "b");
+  const c = createModelSelection(codex.instanceId, "c");
+  expect(blocksCodexFeedback("/feedback", codex.driverKind, null, providers)).toBe(true);
+  expect(blocksCodexFeedback("/feedback issue", other.driverKind, [a, c], providers)).toBe(true);
+  expect(blocksCodexFeedback("/feedback", codex.driverKind, [a, b], providers)).toBe(false);
+  expect(blocksCodexFeedback("Explain /feedback", codex.driverKind, null, providers)).toBe(false);
+});
 
 describe("submitComposerDraft", () => {
   it("keeps an oversized draft editable and sends a corrected follow-up", () => {

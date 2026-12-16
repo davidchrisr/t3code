@@ -1,10 +1,29 @@
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  type ProviderDriverKind,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+} from "@t3tools/contracts";
+import { parseCodexFeedbackCommand } from "@t3tools/client-runtime/state/threads";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { mSource, getLocale, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
 type ComposerSubmitEvent = { preventDefault: () => void };
+
+export function blocksCodexFeedback(
+  text: string,
+  selectedProvider: ProviderDriverKind,
+  selections: ReadonlyArray<ModelSelection> | null,
+  providers: ReadonlyArray<Pick<ProviderInstanceEntry, "instanceId" | "driverKind">>,
+): boolean {
+  if (!parseCodexFeedbackCommand(text)) return false;
+  if (selections === null) return selectedProvider === "codex";
+  return selections.some(({ instanceId }) =>
+    providers.some((entry) => entry.instanceId === instanceId && entry.driverKind === "codex"),
+  );
+}
 
 type ComposerSubmissionInput = {
   prompt: string;
