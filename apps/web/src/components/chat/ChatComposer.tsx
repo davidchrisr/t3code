@@ -3149,6 +3149,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
 
   const promptSuggestion = usePromptSuggestion(environmentId, activeThread, activeThreadRuns);
+  const suggestionPreviewRef = useRef<HTMLSpanElement>(null);
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
@@ -3164,6 +3165,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !showProviderUnavailable
       ? promptSuggestion
       : null;
+  const collapsedPromptSuggestion =
+    showCollapsedMobilePromptRow &&
+    !showResumeAction &&
+    !isEditingQueuedMessage &&
+    !hasMessageToSend &&
+    !composerDraftHasUserContent(composerDraft)
+      ? promptSuggestionToAccept(offeredPromptSuggestion, prompt)
+      : null;
+  const applyCollapsedPromptSuggestion = () => {
+    const text = promptSuggestionToAccept(collapsedPromptSuggestion, promptRef.current);
+    return text !== null && applyPromptReplacement(0, 0, text, { focusEditorAfterReplace: false });
+  };
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -3422,7 +3435,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const collapsedComposerPrimaryActionDisabled =
     sendBlocked ||
     (phase === "running" && (!isFollowUp || isEditingQueuedMessage || redirectsApproval)) ||
-    (!hasMessageToSend && !showResumeAction);
+    (!hasMessageToSend && !showResumeAction && collapsedPromptSuggestion === null);
   const onSelectFollowUp =
     isMobileViewport &&
     isFollowUp &&
@@ -4847,14 +4860,32 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     />
                   ) : showProviderUnavailable ? (
                     gt`Enable a provider in Settings`
-                  ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
-                    <span dir="auto" className="block truncate text-start">
-                      {offeredPromptSuggestion}
+                  ) : collapsedPromptSuggestion !== null ? (
+                    <span
+                      ref={suggestionPreviewRef}
+                      dir="auto"
+                      className="line-clamp-3 whitespace-normal text-start wrap-anywhere"
+                    >
+                      {collapsedPromptSuggestion}
                     </span>
                   ) : (
                     gt`Ask anything...`
                   )}
                 </button>
+                {collapsedPromptSuggestion !== null ? (
+                  <Button
+                    type="button"
+                    size="icon-sm-pill"
+                    variant="outline"
+                    data-chat-composer-collapsed-controls="true"
+                    aria-label={gt`Use suggested prompt`}
+                    disabled={isComposerEditorDisabled || composerSendHeld}
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={applyCollapsedPromptSuggestion}
+                  >
+                    <ArrowRightIcon aria-hidden="true" />
+                  </Button>
+                ) : null}
                 {collapsedComposerImagePreviews}
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
@@ -4873,12 +4904,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     className="flex size-8 shrink-0 items-center justify-center rounded-full bg-message-action text-message-action-foreground hover:bg-message-action-hover disabled:opacity-64"
                     disabled={collapsedComposerPrimaryActionDisabled}
                     aria-label={collapsedComposerPrimaryActionLabel}
+                    aria-description={collapsedPromptSuggestion ?? undefined}
                     aria-busy={composerSendHeld || isSendBusy || undefined}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.stopPropagation();
-                      if (showResumeAction) onResume();
-                      else if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
+                      if (showResumeAction) return onResume();
+                      if (collapsedPromptSuggestion !== null) {
+                        const preview = suggestionPreviewRef.current;
+                        const clipped = !preview || preview.scrollHeight > preview.clientHeight;
+                        if (!applyCollapsedPromptSuggestion()) return;
+                        if (clipped) return expandMobileComposer();
+                      }
+                      if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
                         expandMobileComposer();
                       else submitComposer();
                     }}

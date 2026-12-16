@@ -1,4 +1,5 @@
 import type { EnvironmentId, OrchestrationV2Run } from "@t3tools/contracts";
+import { detectComposerTrigger } from "@t3tools/shared/composerTrigger";
 
 import type { Thread } from "../../types";
 import { useServerConfigs } from "../../state/entities";
@@ -7,11 +8,15 @@ import { useEnvironmentQuery } from "../../state/query";
 import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 
 /**
- * The suggestion to insert when Tab or the hint accepts it. The hint unmounts a render after
- * typing starts, so a late accept must not prepend the suggestion to a draft that has text.
+ * Check the first token before display and recheck the live draft on acceptance.
+ * The composer recognizes a command at the first slash and looks ahead to rule out paths.
  */
-export function promptSuggestionToAccept(suggestion: string | null, draft: string): string | null {
-  return draft.length === 0 ? suggestion : null;
+export function promptSuggestionToAccept(suggestion: string | null, draft = ""): string | null {
+  if (suggestion === null || draft.length !== 0) return null;
+  const text = suggestion.trimStart();
+  return text.startsWith("/") && detectComposerTrigger(text, 1)?.kind === "slash-command"
+    ? null
+    : suggestion;
 }
 
 export function usePromptSuggestion(
@@ -30,5 +35,7 @@ export function usePromptSuggestion(
         })
       : null,
   );
-  return offeredPromptSuggestion(data, thread?.latestRun, runs)?.text ?? null;
+  return promptSuggestionToAccept(
+    offeredPromptSuggestion(data, thread?.latestRun, runs)?.text ?? null,
+  );
 }

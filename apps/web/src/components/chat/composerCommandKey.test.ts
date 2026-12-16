@@ -106,6 +106,7 @@ describe.each([false, true])("prompt suggestion keys (rich text: %s)", (richText
 
     for (const overrides of [
       { promptSuggestion: null },
+      { promptSuggestion: "  /feedback check the last turn" },
       { promptRef: { current: "my draft" } },
       {
         resolveActiveComposerTrigger: () => ({
