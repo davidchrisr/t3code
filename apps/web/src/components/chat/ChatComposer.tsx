@@ -4881,7 +4881,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     aria-label={gt`Use suggested prompt`}
                     disabled={isComposerEditorDisabled || composerSendHeld}
                     onPointerDown={(event) => event.preventDefault()}
-                    onClick={applyCollapsedPromptSuggestion}
+                    onClick={() => {
+                      if (applyCollapsedPromptSuggestion()) expandMobileComposer();
+                    }}
                   >
                     <ArrowRightIcon aria-hidden="true" />
                   </Button>
