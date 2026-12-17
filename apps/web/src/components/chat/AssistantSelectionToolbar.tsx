@@ -6,7 +6,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { CopyIcon, MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
+import { CopyIcon, QuoteIcon, Volume2Icon } from "lucide-react";
 import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
@@ -36,7 +36,6 @@ export function AssistantSelectionToolbar({
   threadRef,
   onCite,
   getShortcutContext,
-  onAskInSideChat,
   readFromHere,
 }: {
   viewport: HTMLElement | null;
@@ -44,8 +43,6 @@ export function AssistantSelectionToolbar({
   threadRef: ScopedThreadRef;
   onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
-  /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
-  onAskInSideChat?: (citation: AssistantCitation) => boolean;
   /** Reads a reply aloud from the start of the selection. */
   readFromHere?: {
     readonly canRead: (messageId: MessageId) => boolean;
@@ -268,11 +265,6 @@ export function AssistantSelectionToolbar({
     dismiss();
     return true;
   };
-  const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
-    view.getSelection()?.removeAllRanges();
-    dismiss();
-  };
   const { messageId } = selection.citation;
   const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
@@ -281,7 +273,7 @@ export function AssistantSelectionToolbar({
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  if (!touch && !onCite && !onAskInSideChat && !readable) return null;
+  if (!touch && !onCite && !readable) return null;
   return createPortal(
     <div
       ref={toolbarRef}
@@ -325,12 +317,6 @@ export function AssistantSelectionToolbar({
           {tooLong
             ? gt`Shorten selection`
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
-        </Button>
-      ) : null}
-      {onAskInSideChat ? (
-        <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
-          <MessagesSquareIcon aria-hidden="true" />
-          {gt`Ask in side chat`}
         </Button>
       ) : null}
       {readable ? (
