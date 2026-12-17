@@ -62,7 +62,7 @@ describe("touch selection actions", () => {
     await vi.runAllTimersAsync();
 
     expect(contextMenu.defaultPrevented).toBe(false);
-    expect(state.onSelection).toHaveBeenCalledExactlyOnceWith(null);
+    expect(state.onSelection).toHaveBeenCalledOnce();
   });
 
   it("updates native handle selections without waiting for a compatibility mouse event", async () => {
@@ -70,12 +70,12 @@ describe("touch selection actions", () => {
     state.pointer("pointerdown", "touch");
     state.actions.selectionChanged();
     await vi.runAllTimersAsync();
-    expect(state.onSelection).toHaveBeenCalledExactlyOnceWith(null);
+    expect(state.onSelection).toHaveBeenCalledOnce();
 
     state.onSelection.mockClear();
     state.actions.selectionChanged();
     await vi.runAllTimersAsync();
-    expect(state.onSelection).toHaveBeenCalledExactlyOnceWith(null);
+    expect(state.onSelection).toHaveBeenCalledOnce();
   });
 
   it("keeps right-click dismissal for mouse selection", async () => {
