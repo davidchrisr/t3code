@@ -8,6 +8,7 @@ import {
   type WordsHastOptions,
 } from "./wordsHast";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
+import { chatMarkdownImageSource } from "@t3tools/shared/markdownHast";
 
 const ASSISTANT: WordsHastOptions = {
   math: false,
@@ -103,6 +104,61 @@ const CASES: ReadonlyArray<readonly [markdown: string, html: string]> = [
 ];
 
 describe("wordsHast", () => {
+  it.each(["./docs/[id]/report.txt", "./docs/%5Bid%5D/report.txt"])(
+    "preserves the Markdown destination %s for file chip hints",
+    (path) => {
+      const paragraph = wordsHast(`![Report](${path})`, ASSISTANT).children[0];
+      if (paragraph?.type !== "element") throw new Error("Expected a paragraph");
+      const image = paragraph.children[0];
+      if (image?.type !== "element") throw new Error("Expected an image");
+      expect(chatMarkdownImageSource(image.properties, "light", image.data)).toMatchObject({
+        displaySrc: path,
+        classifiedSrc: "./docs/%5Bid%5D/report.txt",
+      });
+    },
+  );
+
+  it("keeps the original file chip path for each picture source without changing navigation", () => {
+    const tree = wordsHast(
+      String.raw`<picture><source media="(prefers-color-scheme: dark)" srcset="C:\work\night.txt"><source media="(prefers-color-scheme: light)" srcset="./day.txt"><img src="./docs/[id]/report.txt" data-local-src="./other/report.txt"></picture>`,
+      ASSISTANT,
+    );
+    const findImage = (node: Root | Element): Element | undefined => {
+      for (const child of node.children) {
+        if (child.type !== "element") continue;
+        const image = child.tagName === "img" ? child : findImage(child);
+        if (image) return image;
+      }
+    };
+    const image = findImage(tree);
+    if (!image) throw new Error("Expected a picture with an image");
+    const source = (theme?: "dark" | "light") =>
+      chatMarkdownImageSource(image.properties, theme, image.data);
+    expect(source()).toMatchObject({
+      displaySrc: "./docs/[id]/report.txt",
+      classifiedSrc: "./docs/%5Bid%5D/report.txt",
+    });
+    expect(source("dark")).toMatchObject({
+      displaySrc: String.raw`C:\work\night.txt`,
+      classifiedSrc: "file:///C:/work/night.txt",
+    });
+    expect(source("light")?.displaySrc).toBe("./day.txt");
+  });
+
+  it("retains the authored path of a Codex citation independently of its link target", () => {
+    const tree = wordsHast(
+      ':codex-file-citation{path="lib/pm.log" line_range_start="3"}',
+      ASSISTANT,
+    );
+    const paragraph = tree.children[0];
+    if (paragraph?.type !== "element") throw new Error("Expected a paragraph");
+    expect(paragraph.children[0]).toMatchObject({
+      tagName: "a",
+      data: { authoredPath: "lib/pm.log" },
+      properties: { href: "lib/pm.log#L3" },
+    });
+  });
+
   it.each(CASES)("renders %j as the remark pipeline did", (markdown, html) => {
     expect(wordsHtml(markdown)).toBe(html);
   });

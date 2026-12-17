@@ -42,6 +42,7 @@ interface MarkdownFileLinkProps {
   panelPath: string | null;
   line?: number | undefined;
   label: string;
+  authoredPath: string;
   /** Whether read aloud says this chip's file, rather than passing over it. */
   spoken: boolean;
   copyMarkdown: string;
@@ -74,6 +75,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   panelPath,
   line,
   label,
+  authoredPath,
   spoken,
   copyMarkdown,
   theme,
@@ -353,11 +355,11 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   };
 
   const tooltipContent = (
-    <WorkspaceEntryTooltip path={iconPath} label={label} environmentId={environmentId} />
+    <WorkspaceEntryTooltip path={iconPath} label={authoredPath} environmentId={environmentId} />
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,
-    contentKey: `${iconPath}\u0000${label}`,
+    contentKey: `${iconPath}\u0000${authoredPath}`,
     variant: "path",
   });
   const chip = hasPrimaryAction ? (
@@ -453,6 +455,7 @@ function areMarkdownFileLinkPropsEqual(
     previous.panelPath === next.panelPath &&
     previous.line === next.line &&
     previous.label === next.label &&
+    previous.authoredPath === next.authoredPath &&
     previous.spoken === next.spoken &&
     previous.copyMarkdown === next.copyMarkdown &&
     previous.theme === next.theme &&

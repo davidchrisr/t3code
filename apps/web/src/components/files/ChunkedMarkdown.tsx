@@ -20,12 +20,14 @@ import { type MarkdownExtensions, wordsHast } from "~/markdown/wordsHast";
 import {
   type MarkdownFileLinkMeta,
   normalizeMarkdownLinkHrefKey,
+  resolveInlineCodeFileLinkMeta,
   resolveMarkdownFileLinkMeta,
 } from "~/markdown-links";
 import { FileMarkdownPreview, fileMarkdownBaseDir } from "./FileMarkdownPreview";
 import { RenderedMarkdownFind } from "./RenderedMarkdownFind";
 import { selectRenderedContentOnSelectAll } from "./fileSurfaceChrome";
 import { createPositionMemory, previewPositionKey } from "./previewPosition";
+import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
 import { chatMarkdownImageSource } from "@t3tools/shared/markdownHast";
 import {
@@ -75,22 +77,24 @@ function plainText(node: Nodes): string {
   return node.children.map(plainText).join("");
 }
 
-/** The file a link or image names, as ChatMarkdown renders it as a chip. */
+/** The file a link, image or inline code span links to, as ChatMarkdown renders it as a chip. */
 function fileChipMeta(node: Nodes, base: LinkBase): MarkdownFileLinkMeta | null {
   if (node.type !== "element") return null;
   if (node.tagName === "a" && typeof node.properties.href === "string") {
     const href = normalizeMarkdownLinkHrefKey(node.properties.href);
-    const meta = href
-      ? resolveMarkdownFileLinkMeta(href, base.cwd, base.dir, base.homeDirectory)
-      : null;
-    if (
-      node.properties.dataBareDrivePath !== undefined &&
-      base.windowsDrivePaths === false &&
-      meta &&
-      isWindowsDrivePath(meta.filePath)
-    )
-      return null;
-    return meta;
+    return href ? resolveMarkdownFileLinkMeta(href, base.cwd, base.dir, base.homeDirectory) : null;
+  }
+  if (node.tagName === "code" && node.properties.dataInlineCode != null) {
+    const meta = resolveInlineCodeFileLinkMeta(
+      plainText(node),
+      base.cwd,
+      base.dir,
+      base.homeDirectory,
+    );
+    // ChatMarkdown keeps inline `C:\x` as code on a host that cannot open drive paths.
+    return base.windowsDrivePaths === false && meta && isWindowsDrivePath(meta.filePath)
+      ? null
+      : meta;
   }
   if (node.tagName === "img") {
     const source = chatMarkdownImageSource(node.properties);
@@ -121,6 +125,27 @@ export function renderedMarkdownText(
     insights: false,
     extensions,
   });
+  const chips = new Map<Nodes, MarkdownFileLinkMeta>();
+  const collect = (node: Nodes) => {
+    const meta = fileChipMeta(node, base);
+    if (meta) chips.set(node, meta);
+    if (node.type === "element" || node.type === "root") node.children.forEach(collect);
+  };
+  collect(root);
+  const parentSuffixByPath = buildFileLinkParentSuffixByPath(
+    [...chips.values()].map((meta) => meta.filePath),
+  );
+  const chipLabel = (meta: MarkdownFileLinkMeta) =>
+    fileLinkLabel(
+      {
+        path: meta.filePath,
+        ...(meta.line !== undefined ? { line: meta.line } : {}),
+        ...(meta.column !== undefined ? { column: meta.column } : {}),
+        ...(meta.endLine !== undefined ? { endLine: meta.endLine } : {}),
+      },
+      parentSuffixByPath,
+    );
+
   const blocks: string[] = [];
   let text = "";
   const flush = () => {
@@ -145,23 +170,21 @@ export function renderedMarkdownText(
       flush();
       return;
     }
-    const meta = fileChipMeta(node, base);
+    const meta = chips.get(node);
     if (meta && node.type === "element") {
       if (tag === "img" && inLink) {
         // A chip inside a link would nest links, so ChatMarkdown shows the alt text instead.
         text += String(node.properties.alt ?? "") || meta.basename;
         return;
       }
-      if (tag === "img") {
-        text +=
-          String(node.properties.alt ?? "") ||
-          chatMarkdownImageSource(node.properties)?.authoredSrc;
+      if (tag === "code" || tag === "img") {
+        text += chipLabel(meta);
         return;
       }
       const href = String(node.properties.href);
       // Path, blank, and image-only labels are a chip; any other label is the link itself.
       if (isMarkdownFileLinkLabel(plainText(node), normalizeMarkdownLinkHrefKey(href))) {
-        text += plainText(node) || href;
+        text += chipLabel(meta);
       } else {
         for (const child of node.children) visit(child, inPre, true);
       }

@@ -1,5 +1,5 @@
 import { isLocalEditorFileUrl, LOCAL_FILE_LINK_SCHEMES } from "@t3tools/contracts";
-import type { Root } from "hast";
+import type { ElementData, Root } from "hast";
 import { defaultSchema, sanitize, type Schema } from "hast-util-sanitize";
 
 import { CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES } from "./codexArtifactTemplates.ts";
@@ -10,11 +10,20 @@ import {
 } from "./markdownLinks.ts";
 import { THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
 
+declare module "hast" {
+  interface ElementData {
+    /** Written paths for display only. Navigation uses sanitized destinations. */
+    authoredPath?: string;
+    authoredThemePaths?: Partial<Record<"dark" | "light", string>>;
+  }
+}
+
 type MarkdownImageHastNode = {
   type?: string;
   value?: string;
   tagName?: string;
   properties?: Record<string, unknown>;
+  data?: ElementData;
   children?: MarkdownImageHastNode[];
 };
 
@@ -132,11 +141,18 @@ function moveColorSchemeSourcesToImage(picture: MarkdownImageHastNode) {
       typeof candidate === "string"
         ? (FIRST_SRCSET_URL.exec(candidate)?.[1]?.replace(/,+$/, "") ?? "")
         : "";
-    const key = scheme?.toLowerCase() === "dark" ? "dataDarkSrc" : "dataLightSrc";
+    const theme = scheme?.toLowerCase() === "dark" ? "dark" : "light";
+    const key = theme === "dark" ? "dataDarkSrc" : "dataLightSrc";
     // As in a browser, the first source that matches a scheme is the one shown.
     if (scheme && url && image.properties?.[key] === undefined) {
       // The sanitizer reads a drive letter as a protocol; as a file URL it resolves to the same path.
       const value = isWindowsDrivePathHref(url) ? `file:///${url.replaceAll("\\", "/")}` : url;
+      if (normalizeUrlScheme(value) !== url) {
+        image.data = {
+          ...image.data,
+          authoredThemePaths: { ...image.data?.authoredThemePaths, [theme]: url },
+        };
+      }
       image.properties = { ...image.properties, [key]: value };
     }
   }
@@ -154,9 +170,12 @@ export function rehypePreserveImageSourceMeta() {
       if (node.type === "element" && node.tagName === "img") {
         node.properties = {
           ...node.properties,
-          ...(typeof src === "string" && isWindowsDrivePathHref(src) ? { dataLocalSrc: src } : {}),
           ...(typeof title === "string" ? { dataMarkdownTitle: title } : {}),
         };
+        // Only a drive path from src may supply this internal hint. Raw HTML can set it too.
+        if (typeof src === "string" && isWindowsDrivePathHref(src))
+          node.properties.dataLocalSrc = src;
+        else delete node.properties.dataLocalSrc;
         for (const key of ["src", "dataDarkSrc", "dataLightSrc"]) {
           const value = node.properties[key];
           if (typeof value === "string") node.properties[key] = normalizeUrlScheme(value);
@@ -269,6 +288,7 @@ export type ChatMarkdownImageProperties = {
 export function chatMarkdownImageSource(
   properties?: ChatMarkdownImageProperties,
   theme?: "dark" | "light",
+  data?: ElementData,
 ) {
   const themeSrc =
     theme === undefined
@@ -285,6 +305,10 @@ export function chatMarkdownImageSource(
   const authoredSrc = normalizeMarkdownLinkDestination(source);
   return {
     authoredSrc,
+    displaySrc:
+      (theme && typeof themeSrc === "string"
+        ? data?.authoredThemePaths?.[theme]
+        : data?.authoredPath) ?? authoredSrc,
     classifiedSrc: typeof localSrc === "string" ? authoredSrc.replaceAll("\\", "/") : authoredSrc,
   };
 }

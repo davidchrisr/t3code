@@ -9,13 +9,11 @@ import {
 } from "@t3tools/shared/markdownLinks";
 import { parseFileUrlHref, splitFilePathPosition } from "@t3tools/shared/fileLinks";
 
-import { formatWorkspaceRelativePath } from "./filePathDisplay";
 import { isTerminalLinkActivation } from "./terminal-links";
 
 export interface MarkdownFileLinkMeta {
   filePath: string;
   targetPath: string;
-  displayPath: string;
   workspaceRelativePath: string | null;
   basename: string;
   line?: number;
@@ -148,7 +146,6 @@ function resolveMarkdownFileLinkMetaUncached(
   return {
     filePath: path,
     targetPath,
-    displayPath: formatWorkspaceRelativePath(targetPath, cwd),
     workspaceRelativePath: workspaceRelativeFilePath(path, cwd),
     basename: fileBasename(path),
     ...lines,

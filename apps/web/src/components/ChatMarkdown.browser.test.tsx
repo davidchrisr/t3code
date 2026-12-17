@@ -375,10 +375,11 @@ it("highlights the words of a block whose last word renders as a chip or with a 
 });
 
 it.each([
-  ["a file chip", "/tmp/project"],
-  ["inline code", undefined],
-])("highlights the words a reply repeats after a path shown as %s", async (_shown, cwd) => {
-  const markdown = "Open `src/app.ts:12` then L, the next line of app.ts in src";
+  ["a file chip", "/tmp/project", "`src/app.ts:12`"],
+  ["inline code", undefined, "`src/app.ts:12`"],
+  ["a link with a line anchor", "/tmp/project", "[app.ts](src/app.ts#L12)"],
+])("highlights the words a reply repeats after a path shown as %s", async (_shown, cwd, path) => {
+  const markdown = `Open ${path} then L, the next line of app.ts in src and 12 records`;
   await using _screen = await render(
     <div ref={readAloudHighlightRoot("reply")}>
       <ChatMarkdown cwd={cwd} text={markdown} />
@@ -390,7 +391,7 @@ it.each([
   });
   await vi.waitFor(() => expect(readAloudController.getSnapshot().status).toBe("playing"));
   const spoken = readAloudText(markdown, true);
-  expect(spoken).toBe("Open app.ts line 12 then L, the next line of app.ts in src.");
+  expect(spoken).toBe("Open app.ts line 12 then L, the next line of app.ts in src and 12 records.");
   const painted = async (at: number, word: string) => {
     await act(() => readAloudWords.emit({ start: at, end: at + word.length }));
     return [...(CSS.highlights.get("t3-read-aloud-word") ?? [])].map(
@@ -402,6 +403,7 @@ it.each([
   // "line" is said for the path but shown nowhere in it, so the reply's own "line" stays unlit.
   expect(await painted(spoken.indexOf("line"), "line")).toEqual([]);
   expect(await painted(spoken.indexOf("12"), "12")).toEqual(["path: 12"]);
+  expect(await painted(spoken.lastIndexOf("12"), "12")).toEqual(["prose: 12"]);
   // The chip's "L12" and the path's folder are not words the reply says.
   expect(await painted(spoken.indexOf("L,"), "L")).toEqual(["prose: L"]);
   expect(await painted(spoken.lastIndexOf("line"), "line")).toEqual(["prose: line"]);
@@ -1593,7 +1595,7 @@ describe("ChatMarkdown file paths", () => {
   const windowsPath = String.raw`C:\Users\alice\Downloads\report.pdf`;
   const posixPath = "/home/alice/notes/plan.md";
 
-  it("keeps the written path on chips and follows explicit link destinations", async () => {
+  it("keeps compact file labels and follows the exact link destinations", async () => {
     setup();
     const paths = ["pm.log", "tmp/pm.log", "/tmp/pm.log", "src/file.ts:12"];
     const text = paths.map((path) => `\`${path}\``).join(" and ") + " and [pm.log](docs/pm.log)";
@@ -1607,10 +1609,10 @@ describe("ChatMarkdown file paths", () => {
       const chips = [...screen.container.querySelectorAll(".chat-markdown-file-link")];
       expect(screen.container.querySelector("code")?.textContent).toBe("pm.log");
       expect(chips.map((chip) => chip.textContent)).toEqual([
-        "tmp/pm.log",
-        "/tmp/pm.log",
-        "src/file.ts:12",
-        "pm.log",
+        "pm.log · project/tmp",
+        "pm.log · tmp",
+        "file.ts · L12",
+        "pm.log · project/docs",
       ]);
       expect(chips.map((chip) => chip.getAttribute("href"))).toEqual([
         "/tmp/project/tmp/pm.log",
@@ -1628,7 +1630,7 @@ describe("ChatMarkdown file paths", () => {
     { host: "host-windows", chips: [windowsPath, posixPath] },
     // Older servers do not say, so their chips stay.
     { host: "host-older", chips: [windowsPath, posixPath] },
-  ])("links inline paths on $host: $chips", async ({ host, chips }) => {
+  ])("links on $host: $chips", async ({ host, chips }) => {
     setup();
     await using screen = await renderText(`See \`${windowsPath}\` and \`${posixPath}\`.`, {
       cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
@@ -1676,9 +1678,10 @@ describe("ChatMarkdown file paths", () => {
   });
 
   it.each([
-    { host: "host-linux", labels: ["src/app.ts"] },
-    { host: "host-windows", labels: ["C:\\ci\\src\\app.ts", "src/app.ts"] },
-    { host: "host-older", labels: ["C:\\ci\\src\\app.ts", "src/app.ts"] },
+    // Unlinked `C:\…` code does not make a chip with the same name show its folder.
+    { host: "host-linux", labels: ["app.ts"] },
+    { host: "host-windows", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+    { host: "host-older", labels: ["app.ts · ci/src", "app.ts · project/src"] },
   ])("names chips on $host: $labels", async ({ host, labels }) => {
     setup();
     await using screen = await renderText("See `C:\\ci\\src\\app.ts` and `src/app.ts`.", {

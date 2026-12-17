@@ -15,7 +15,12 @@ import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-reque
 import { expandIndentedCodeTabs } from "@t3tools/shared/markdownListIndentation";
 import { GITHUB_ALERT_MARKER } from "@t3tools/shared/markdownGithubAlerts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
-import { absoluteFilePathMatches, escapeFileLinkDollars } from "@t3tools/shared/markdownLinks";
+import {
+  absoluteFilePathMatches,
+  escapeFileLinkDollars,
+  extractMarkdownLinkHrefs,
+  safeDecodeURIComponent,
+} from "@t3tools/shared/markdownLinks";
 import {
   rehypeNormalizeLocalFileLinks,
   rehypePreserveImageSourceMeta,
@@ -618,6 +623,20 @@ function utf16Offsets(source: string): (byte: number) => number {
 const sourceOf = (node: Element, source: string) =>
   node.position ? source.slice(node.position.start.offset, node.position.end.offset) : "";
 
+// Words encodes inline destinations before emitting HTML. Decoding the URL alone would
+// also change deliberately written escapes such as %5B.
+function rememberAuthoredPath(node: Element, source: string, url: string, normalized: string) {
+  if (node.data?.authoredPath !== undefined) return;
+  let path = url;
+  if (node.position && url.includes("%")) {
+    const written = extractMarkdownLinkHrefs(sourceOf(node, source)).at(-1);
+    if (written && safeDecodeURIComponent(written) === safeDecodeURIComponent(url)) path = written;
+  }
+  if (path !== normalized || /^file:/i.test(path)) {
+    node.data = { ...node.data, authoredPath: path };
+  }
+}
+
 const textOf = (node: ElementContent): string =>
   node.type === "text"
     ? node.value
@@ -658,6 +677,7 @@ function codexDirective(node: Element, walk: Walk, inLink: boolean): ElementCont
       type: "element",
       tagName: "a",
       properties: { href: citation.href },
+      data: { authoredPath: citation.path },
       children: [{ type: "text", value: citation.label }],
       ...(node.position ? { position: node.position } : {}),
     };
@@ -900,13 +920,17 @@ function transform(node: Root | Element, walk: Walk, inLink: boolean, inCode: bo
     } else if (tagName === "a" && typeof props.href === "string") {
       // remarkNormalizeLinksAndTagInlineCode: a Windows drive path links as a file URL.
       const path = windowsPath(props.href);
-      props.href = path ? driveFileUrl(path) : normalizeUri(props.href);
+      const normalized = path ? driveFileUrl(path) : normalizeUri(props.href);
+      rememberAuthoredPath(child, walk.source, props.href, normalized);
+      props.href = normalized;
     } else if (tagName === "img" && typeof props.src === "string") {
       const changeRequest = walk.options.extensions.changeRequest;
       const src = changeRequest
         ? resolveChangeRequestMediaUrl(props.src, changeRequest.repositoryUrl)
         : props.src;
-      props.src = windowsPath(src) ?? normalizeUri(src);
+      const normalized = windowsPath(src) ?? normalizeUri(src);
+      rememberAuthoredPath(child, walk.source, props.src, normalized);
+      props.src = normalized;
     } else if (tagName === "code" && isElement(node, "pre")) {
       if (props.dataMeta !== undefined) {
         props.dataCodeMeta = props.dataMeta;

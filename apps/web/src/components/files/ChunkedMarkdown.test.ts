@@ -35,6 +35,11 @@ it("skips the footnotes label that only screen readers get", () => {
 });
 
 it("searches a descriptive file link's label, not its hidden filename", () => {
+  const base = { cwd: "/repo", dir: "/repo" };
+  expect(renderedMarkdownText("[](file:///tmp/report.md)", false, base)).toBe("report.md");
+  expect(renderedMarkdownText("[![alt](./icon.png)](file:///tmp/notes.md)", false, base)).toBe(
+    "notes.md",
+  );
   const markdown = "[Get the `notes.ts` packet](/repo/cases.zip) and [notes.ts](/repo/notes.ts)";
   expect(renderedMarkdownText(markdown, false, { cwd: "/repo", dir: "/repo" })).toBe(
     "Get the notes.ts packet and notes.ts",
@@ -47,11 +52,18 @@ it("searches a descriptive file link's label, not its hidden filename", () => {
   ).toBe("Get the manifest");
 });
 
-it("searches the paths as written even when chips have the same basename", () => {
+it.each([
+  { windowsDrivePaths: false, text: "See C:\\ci\\src\\app.ts, c:\\x\\app.ts and app.ts." },
+  { windowsDrivePaths: true, text: "See app.ts · ci/src, app.ts · c:/x and app.ts · repo/src." },
+])("keeps inline drive paths as code when windowsDrivePaths is $windowsDrivePaths", (row) => {
   const markdown = "See `C:\\ci\\src\\app.ts`, `c:\\x\\app.ts` and `src/app.ts`.";
-  expect(renderedMarkdownText(markdown, false, { cwd: "/repo", dir: "/repo" })).toBe(
-    "See C:\\ci\\src\\app.ts, c:\\x\\app.ts and src/app.ts.",
-  );
+  expect(
+    renderedMarkdownText(markdown, false, {
+      cwd: "/repo",
+      dir: "/repo",
+      windowsDrivePaths: row.windowsDrivePaths,
+    }),
+  ).toBe(row.text);
 });
 
 const fragmentHast = (markdown: string) =>
