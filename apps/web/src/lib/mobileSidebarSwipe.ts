@@ -1,6 +1,12 @@
 const EDGE_WIDTH = 20;
 const SWIPE_DISTANCE = 48;
 
+// A child can consume a hold even when the browser makes touchend non-cancelable.
+const consumedReleases = new WeakSet<TouchEvent>();
+export function consumeMobileSidebarRelease(event: TouchEvent) {
+  consumedReleases.add(event);
+}
+
 export function observeMobileSidebarSwipe(
   document: Document,
   { open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void },
@@ -67,7 +73,7 @@ export function observeMobileSidebarSwipe(
   const end = (event: TouchEvent) => {
     const current = gesture;
     cancel();
-    if (!current) return;
+    if (!current || consumedReleases.has(event)) return;
     const touch = Array.from(event.changedTouches).find(
       (candidate) => candidate.identifier === current.identifier,
     );

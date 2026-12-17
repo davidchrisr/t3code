@@ -232,6 +232,10 @@ Select an image or video attachment or link to preview it.
 
 File links point to the file on the environment's machine, so moving or deleting the original breaks the preview—save a copy if you need to keep it.
 
+Hover over a file chip or press and hold it on mobile web to see the original
+path. A tap opens the file preview. Relative paths start in the thread's working
+directory.
+
 ## Files outside the workspace
 
 Following an agent's file link to a file outside the workspace opens it read-only. External HTML files cannot load neighboring scripts, styles, or images.

@@ -2272,6 +2272,7 @@ code {
    draggable="true" (desktop native file drags) unless user-select is set back to text. */
 .chat-markdown-file-link {
   display: inline-block;
+  -webkit-touch-callout: none;
   user-select: text;
   overflow-x: clip;
   text-overflow: ellipsis;

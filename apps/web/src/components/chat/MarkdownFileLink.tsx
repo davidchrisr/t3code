@@ -9,11 +9,19 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  memo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type TouchEvent as ReactTouchEvent,
+} from "react";
 import { useGT, useMessages } from "gt-react";
 import { FolderIcon } from "lucide-react";
 
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
+import { consumeMobileSidebarRelease } from "../../lib/mobileSidebarSwipe";
 import { readLocalApi } from "../../localApi";
 import { cn } from "../../lib/utils";
 import { shouldOpenMarkdownFileLinkInEditor } from "../../markdown-links";
@@ -247,6 +255,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const showFileContextMenu = async (
     position: { x: number; y: number },
     source: ContextMenuSource,
+    showPath = false,
   ) => {
     const api = readLocalApi();
     if (!api) return;
@@ -256,6 +265,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       const openInDiff = resolveOpenInDiff?.() ?? null;
       const clicked = await api.contextMenu.show(
         [
+          ...(showPath ? [{ id: "path", label: authoredPath, header: true } as const] : []),
           ...(onOpenMedia ? ([{ id: "preview-media", label: gt`Preview media` }] as const) : []),
           ...(openInDiff ? ([{ id: "open-in-diff", label: gt`Open diff` }] as const) : []),
           ...(onOpen ? ([{ id: "open", label: openInEditorMenuLabel }] as const) : []),
@@ -308,9 +318,83 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     }
   };
 
+  const pendingHold = useRef<{ x: number; y: number; cancel: () => void } | null>(null);
+  const held = useRef(false);
+  const cancelHold = () => {
+    pendingHold.current?.cancel();
+    pendingHold.current = null;
+  };
+  const chipTouch = {
+    onTouchStart(event: ReactTouchEvent<HTMLElement>) {
+      cancelHold();
+      held.current = false;
+      const touch = event.touches[0];
+      if (!touch || event.touches.length !== 1) return;
+      const { currentTarget } = event;
+      const doc = currentTarget.ownerDocument;
+      const { clientX: x, clientY: y } = touch;
+      // A second finger can start on a different element and never reach the chip.
+      doc.addEventListener("touchstart", cancelHold, true);
+      const timer = window.setTimeout(() => {
+        cancelHold();
+        if (!currentTarget.isConnected) return;
+        held.current = true;
+        // A late native event would reach the menu's document capture listener before the chip.
+        const view = doc.defaultView;
+        const suppressDuplicate = (native: MouseEvent) => {
+          if (!held.current || !native.composedPath().includes(currentTarget)) return;
+          native.preventDefault();
+          native.stopPropagation();
+        };
+        view?.addEventListener("contextmenu", suppressDuplicate, true);
+        void showFileContextMenu({ x, y }, "mouse", true).finally(() => {
+          view?.removeEventListener("contextmenu", suppressDuplicate, true);
+        });
+      }, 500);
+      pendingHold.current = {
+        x,
+        y,
+        cancel() {
+          window.clearTimeout(timer);
+          doc.removeEventListener("touchstart", cancelHold, true);
+        },
+      };
+    },
+    onTouchMove(event: ReactTouchEvent<HTMLElement>) {
+      const start = pendingHold.current;
+      const touch = event.touches[0];
+      if (
+        start &&
+        (!touch ||
+          event.touches.length !== 1 ||
+          Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10)
+      )
+        cancelHold();
+    },
+    onTouchEnd(event: ReactTouchEvent<HTMLElement>) {
+      cancelHold();
+      if (held.current) consumeMobileSidebarRelease(event.nativeEvent);
+    },
+    onTouchCancel: cancelHold,
+    onPointerDown() {
+      held.current = false;
+    },
+    onClickCapture(event: ReactMouseEvent<HTMLElement>) {
+      // Releasing a hold can synthesize a click on the chip under the menu.
+      if (held.current && event.detail !== 0) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+  };
   const handleContextMenu = (event: ReactMouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
+    const fromTouch = pendingHold.current !== null;
+    cancelHold();
+    const source = contextMenuSourceOf(event);
+    if (held.current && source !== "keyboard") return;
+    held.current = fromTouch;
     const position =
       event.clientX === 0 && event.clientY === 0
         ? (() => {
@@ -318,7 +402,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
             return { x: bounds.left, y: bounds.bottom };
           })()
         : { x: event.clientX, y: event.clientY };
-    void showFileContextMenu(position, contextMenuSourceOf(event));
+    void showFileContextMenu(position, source, fromTouch);
   };
 
   const canOpenInEditor = onOpen !== undefined;
@@ -365,6 +449,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   const chip = hasPrimaryAction ? (
     <ContextChip
       {...nativeDrag}
+      {...chipTouch}
       kind={chipKind}
       dir="ltr"
       render={<a href={href} />}
@@ -389,6 +474,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   ) : (
     <ContextChip
       {...nativeDrag}
+      {...chipTouch}
       kind={chipKind}
       dir="ltr"
       render={<button type="button" />}

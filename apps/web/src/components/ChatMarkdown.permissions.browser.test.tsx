@@ -11,7 +11,9 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { act, render } from "../../test/render";
+import { act, fakeTimers, render } from "../../test/render";
+import { dismissContextMenu, showContextMenuFallback } from "../contextMenuFallback";
+import { observeMobileSidebarSwipe } from "../lib/mobileSidebarSwipe";
 import { useRightPanelStore } from "../rightPanelStore";
 
 const state = vi.hoisted(() => ({
@@ -229,6 +231,79 @@ it("removes host actions after revocation while keeping file preview and copying
   await act(async () => screen.anchor().click());
   expect(state.openFile).toHaveBeenCalledWith(threadRef, "docs/readme.md", undefined);
   expect(state.openEditor).not.toHaveBeenCalled();
+});
+
+it("keeps the authored path menu open whichever arrives first, hold or contextmenu", async () => {
+  using _setup = setup();
+  state.choose.mockImplementation(showContextMenuFallback);
+  using _menu = { [Symbol.dispose]: () => dismissContextMenu() };
+  await using screen = await renderMarkdown(
+    '`tmp/pm.log` and :codex-file-citation{path="lib/pm.log" line_range_start="3"}',
+  );
+  screen.container.dataset.slot = "sidebar-wrapper";
+  using _swipe = {
+    [Symbol.dispose]: observeMobileSidebarSwipe(document, { open: false, onOpenChange: vi.fn() }),
+  };
+  using _timers = fakeTimers();
+  const chips = screen.container.querySelectorAll("a.chat-markdown-file-link");
+  expect(chips).toHaveLength(2);
+  for (const [index, path] of ["tmp/pm.log", "lib/pm.log"].entries()) {
+    const chip = chips[index]!;
+    const touch = new Touch({ identifier: 1, target: chip, clientX: 16, clientY: 80 });
+    const nativeMenu = () =>
+      chip.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+      );
+    await act(() => {
+      const start = new TouchEvent("touchstart", {
+        bubbles: true,
+        cancelable: true,
+        touches: [touch],
+      });
+      chip.dispatchEvent(start);
+      expect(start.defaultPrevented).toBe(true);
+      if (index === 0) nativeMenu();
+      vi.advanceTimersByTime(600);
+      if (index === 1) nativeMenu();
+      chip.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [touch] }));
+      chip.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    expect(state.choose).toHaveBeenCalledTimes(index + 1);
+    expect(document.querySelector("[data-context-menu]")?.textContent).toContain(path);
+    expect(state.openFile).not.toHaveBeenCalled();
+    await act(() => {
+      document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    });
+    expect(document.querySelector("[data-context-menu]")).toBeNull();
+  }
+  const chip = chips[0]!;
+  const touch = new Touch({ identifier: 1, target: chip, clientX: 16, clientY: 80 });
+  await act(() => {
+    chip.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, cancelable: true, touches: [touch] }),
+    );
+    chip.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [touch] }));
+  });
+  expect(state.openFile).toHaveBeenCalledTimes(1);
+});
+
+it("cancels a pending file menu when a second finger touches outside the chip", async () => {
+  using _setup = setup();
+  await using screen = await renderMarkdown("`tmp/pm.log`");
+  using _timers = fakeTimers();
+  const chip = screen.anchor();
+  const first = new Touch({ identifier: 1, target: chip, clientX: 40, clientY: 80 });
+  const second = new Touch({ identifier: 2, target: document.body, clientX: 150, clientY: 110 });
+  await act(() => {
+    chip.dispatchEvent(new TouchEvent("touchstart", { bubbles: true, touches: [first] }));
+    document.body.dispatchEvent(
+      new TouchEvent("touchstart", { bubbles: true, touches: [first, second] }),
+    );
+    vi.advanceTimersByTime(600);
+    chip.dispatchEvent(new TouchEvent("touchend", { bubbles: true, changedTouches: [first] }));
+  });
+  expect(state.choose).not.toHaveBeenCalled();
+  expect(state.openFile).not.toHaveBeenCalled();
 });
 
 it("copies a file link path over plain http, which has no async clipboard", async () => {
