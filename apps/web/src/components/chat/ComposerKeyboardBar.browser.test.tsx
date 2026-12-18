@@ -3,7 +3,7 @@ import { createRef, useRef, useState, type RefObject } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { serializeEditorDoc } from "~/composer-rich-text-doc";
+import { serializeEditorDoc } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 import { act, render } from "../../../test/render";
 import {
   ComposerPromptEditorTiptap as ComposerPromptEditor,

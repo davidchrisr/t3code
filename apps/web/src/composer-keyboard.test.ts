@@ -10,7 +10,7 @@ import {
   ComposerCodeExtension,
   serializeEditorDoc,
   stepCaretAcrossStyledEdge,
-} from "./composer-rich-text-doc";
+} from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 
 const schema = getSchema([StarterKit.configure({ code: false }), ComposerCodeExtension]);
 
