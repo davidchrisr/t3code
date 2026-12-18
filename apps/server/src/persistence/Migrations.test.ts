@@ -17,8 +17,8 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import ComposerStorage from "./Migrations/148_ComposerStorage.ts";
-import PromptSuggestions from "./Migrations/149_PromptSuggestions.ts";
+import ComposerStorage from "./Migrations/162_ComposerStorage.ts";
+import PromptSuggestions from "./Migrations/163_PromptSuggestions.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -41,7 +41,7 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
-  it.effect.each([82, 85, 88, 119, 122, 133, 135, 144])(
+  it.effect.each([82, 85, 88, 119, 122, 133, 135, 144, 147])(
     "upgrades a fork database with composer storage and migrations through %s",
     (throughId) =>
       Effect.gen(function* () {
@@ -53,7 +53,7 @@ describe("runMigrations", () => {
           yield* sql`UPDATE effect_sql_migrations SET migration_id = ${id + 1} WHERE migration_id = ${id}`;
         }
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId}, 'ComposerStorage')`;
-        if (throughId === 135 || throughId === 144) {
+        if (throughId === 135 || throughId === 144 || throughId === 147) {
           yield* PromptSuggestions;
           yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (${composerStorageId + 1}, 'PromptSuggestions')`;
           yield* sql`INSERT INTO orchestration_v2_projection_threads (
@@ -72,7 +72,7 @@ describe("runMigrations", () => {
         yield* runMigrations();
 
         assert.deepStrictEqual(yield* history, migrationManifest);
-        if (throughId === 135 || throughId === 144) {
+        if (throughId === 135 || throughId === 144 || throughId === 147) {
           assert.deepStrictEqual(yield* sql`SELECT text FROM prompt_suggestions`, [
             { text: "Suggestion" },
           ]);
@@ -210,6 +210,31 @@ describe("runMigrations", () => {
       const failure = yield* Effect.flip(runMigrations());
       assert.equal(failure._tag, "MigrationError");
       assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("seeks one webhook task's claimed deliveries in delivery order", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const rows = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT delivery_id, task_json, request_json, state FROM scheduled_task_webhook_pending
+        WHERE task_id = 'task' AND state IN ('dispatching', 'running', 'completed', 'failed')
+        ORDER BY due_at, rowid LIMIT 1
+      `;
+      const details = rows.map((row) => row.detail);
+      assert.isTrue(
+        details.some(
+          (detail) =>
+            detail.includes("idx_webhook_pending_task_due") && detail.includes("task_id=?"),
+        ),
+        details.join("\n"),
+      );
+      assert.isFalse(
+        details.some((detail) => detail.includes("TEMP B-TREE")),
+        details.join("\n"),
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

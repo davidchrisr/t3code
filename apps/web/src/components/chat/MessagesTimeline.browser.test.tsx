@@ -483,7 +483,9 @@ describe("MessagesTimeline work rows", () => {
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
       message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      // Two tools keep the long progress message folded so the heading is visible at the bottom.
       work("work-step", { runId, label: "Ran check", tone: "tool" }),
+      work("work-test", { runId, label: "Ran tests", tone: "tool" }),
       message("Done", { role: "assistant", runId }, "final"),
     ];
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
@@ -1662,40 +1664,40 @@ describe("MessagesTimeline automation prompts", () => {
     expect(link?.getAttribute("href")).toContain(`taskId=${TASK_ID}`);
     expect(screen.buttons(/copy/i)).not.toHaveLength(0);
   });
-  });
+});
 
-  it("retains a long table's manual disclosure across a thread switch", async () => {
-    setup();
-    const props = baseProps();
-    const table = [
-      "| Name |",
-      "| --- |",
-      ...Array.from({ length: 30 }, (_, i) => `| Row ${i} |`),
-    ].join("\n");
-    const entries = [message(table)];
-    await using screen = await renderElement(
-      <MessagesTimeline {...props} timelineEntries={entries} />,
-    );
-    await click(screen.button("Show less"));
-    await screen.rerender(
-      <MessagesTimeline
-        {...props}
-        routeThreadKey={`${props.routeThreadKey}-other`}
-        timelineEntries={[message("Other thread")]}
-      />,
-    );
-    await screen.rerender(<MessagesTimeline {...props} timelineEntries={entries} />);
-    await vi.waitFor(() => expect(screen.button("Show full message")).toBeDefined());
-    await click(screen.button("Show full message"));
-    await screen.rerender(
-      <MessagesTimeline
-        {...props}
-        routeThreadKey={`${props.routeThreadKey}-other`}
-        timelineEntries={[message("Other thread")]}
-      />,
-    );
-    await screen.rerender(<MessagesTimeline {...props} timelineEntries={entries} />);
-    await vi.waitFor(() => expect(screen.button("Show less")).toBeDefined());
+it("retains a long table's manual disclosure across a thread switch", async () => {
+  setup();
+  const props = baseProps();
+  const table = [
+    "| Name |",
+    "| --- |",
+    ...Array.from({ length: 30 }, (_, i) => `| Row ${i} |`),
+  ].join("\n");
+  const entries = [message(table)];
+  await using screen = await renderElement(
+    <MessagesTimeline {...props} timelineEntries={entries} />,
+  );
+  await click(screen.button("Show less"));
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      routeThreadKey={`${props.routeThreadKey}-other`}
+      timelineEntries={[message("Other thread")]}
+    />,
+  );
+  await screen.rerender(<MessagesTimeline {...props} timelineEntries={entries} />);
+  await vi.waitFor(() => expect(screen.button("Show full message")).toBeDefined());
+  await click(screen.button("Show full message"));
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      routeThreadKey={`${props.routeThreadKey}-other`}
+      timelineEntries={[message("Other thread")]}
+    />,
+  );
+  await screen.rerender(<MessagesTimeline {...props} timelineEntries={entries} />);
+  await vi.waitFor(() => expect(screen.button("Show less")).toBeDefined());
 });
 
 const SENDER_THREAD_ID = ThreadId.make("thread-sender");
@@ -2861,6 +2863,51 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
   });
 });
 
+it("keeps the selected minimap turn on assistive activation without pointer coordinates", async () => {
+  const onSelect = vi.fn();
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: null,
+  }));
+  const ref = createRef<{
+    setCurrentIndex(index: number | null): void;
+    setAtEnd(atEnd: boolean): void;
+    step(direction: "previous" | "next"): boolean;
+  }>();
+  await using screen = await render(
+    <div style={{ position: "relative", height: "240px", width: "200px" }}>
+      <TimelineMinimap
+        ref={ref}
+        hasPersistentGutter
+        hitStrip={{ left: 0, width: 24 }}
+        items={items}
+        stripMap={new Map()}
+        onWheel={() => {}}
+        onSelect={onSelect}
+      />
+    </div>,
+    { router: false },
+  );
+  const button = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Jump to message"]',
+  )!;
+  await act(() => ref.current?.setCurrentIndex(2));
+  await act(() => button.focus());
+  // The accessibility API dispatches activation with no pointer coordinates.
+  await act(() => button.click());
+  expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  expect(document.activeElement).toBe(button);
+  // Escape clears the preview but leaves focus here, so Enter and Space still pick a turn.
+  for (const key of ["{Enter}", " "]) {
+    onSelect.mockClear();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard(key);
+    expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  }
+});
+
 it("restores timeline minimap interactivity after mouse release in a thread pop-out", async () => {
   const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
   if (popoutWindow === null) throw new Error("expected pop-out window to open");
@@ -2878,7 +2925,8 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
           <div style={{ position: "relative", height: "240px", width: "200px" }}>
             <TimelineMinimap
               ref={createRef()}
-              gutter={46}
+              hasPersistentGutter
+              hitStrip={{ left: 0, width: 24 }}
               items={items}
               stripMap={new Map()}
               onWheel={vi.fn()}
@@ -2897,12 +2945,10 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
     '[data-testid="timeline-minimap"] > div > div',
   );
   if (rail === null) throw new Error("expected pop-out minimap rail");
-  const next = rail.querySelector('button[aria-label="Next turn"]')?.parentElement;
   const PopoutMouseEvent = (popoutWindow as typeof window).MouseEvent;
 
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
-    expect(next?.className).toContain("pointer-events-auto");
   });
 
   // Dragging across the minimap enters pass-through; releasing in the pop-out restores interactivity.
@@ -2918,7 +2964,6 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   });
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
-    expect(next?.className).toContain("pointer-events-auto");
   });
 
   // Pressing on the strip and releasing in the pop-out clears the pressed guard for later drags.
