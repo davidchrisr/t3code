@@ -680,6 +680,37 @@ const LazyComposerAddProviderDialog = lazy(() =>
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
 
+function isSuggestionVisible(preview: HTMLElement, suggestion: string) {
+  const view = preview.ownerDocument.defaultView;
+  const text = preview.firstChild;
+  if (!view || text?.nodeValue !== suggestion) return false;
+  // Measure the text itself, including lines outside the clipped preview.
+  const range = preview.ownerDocument.createRange();
+  range.selectNodeContents(text);
+  const rect = range.getBoundingClientRect();
+  const viewport = view.visualViewport;
+  const top = viewport?.offsetTop ?? 0;
+  const left = viewport?.offsetLeft ?? 0;
+  if (
+    !rect.height ||
+    !rect.width ||
+    rect.top < top ||
+    rect.left < left ||
+    rect.bottom > top + (viewport?.height ?? view.innerHeight) ||
+    rect.right > left + (viewport?.width ?? view.innerWidth)
+  )
+    return false;
+
+  for (let node: HTMLElement | null = preview; node; node = node.parentElement) {
+    const { overflowX, overflowY } = view.getComputedStyle(node);
+    if (overflowX === "visible" && overflowY === "visible") continue;
+    const box = node.getBoundingClientRect();
+    if (overflowX !== "visible" && (rect.left < box.left || rect.right > box.right)) return false;
+    if (overflowY !== "visible" && (rect.top < box.top || rect.bottom > box.bottom)) return false;
+  }
+  return true;
+}
+
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
 function createPromptCursorClamper() {
@@ -2929,7 +2960,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const onComposerKeyboardActionStable = useStableCallback(onComposerKeyboardAction);
 
-  const shouldBlurMobileComposerOnSubmit = () => {
+  const shouldBlurMobileComposerOnSubmit = (sentSuggestion: boolean) => {
     if (!isSoftwareKeyboardOpen) return false;
     if (isSendBusy || submissionBlocked || environmentUnavailable !== null || phase === "running") {
       return false;
@@ -2937,7 +2968,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (activePendingProgress) {
       return activePendingProgress.isLastQuestion && Boolean(activePendingResolvedAnswers);
     }
-    return hasMessageToSend;
+    return hasMessageToSend || sentSuggestion;
   };
 
   const canSubmitPreparedAttachments = (event?: { preventDefault: () => void }) => {
@@ -2980,6 +3011,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       readonly afterDictation?: boolean;
       readonly fromShortcut?: boolean;
       readonly ctrlEnter?: boolean;
+      readonly sentSuggestion?: boolean;
     },
   ) => {
     if (voiceInputActive && !options?.afterDictation) {
@@ -3132,7 +3164,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
     onTypingGuardSend();
-    if (shouldBlurMobileComposerOnSubmit()) {
+    if (shouldBlurMobileComposerOnSubmit(options?.sentSuggestion === true)) {
       blurMobileComposer();
     }
     return true;
@@ -3206,22 +3238,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       );
     },
   });
-  const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
-    event.preventDefault();
-    const running = phase === "running" || phase === "connecting";
-    const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
-    submitComposer(
-      event,
-      resolveComposerDispatchMode({
-        running,
-        alternateModifier,
-        activeTurnDefault: followUpBehavior,
-        canSteer,
-      }),
-      running && alternateModifier ? "alternate" : undefined,
-    );
-  };
-  const handleSubmitMessageStable = useStableCallback(handleSubmitMessage);
   const handleSelectFollowUpStable = useStableCallback((action: "queue" | "steer") => {
     submitComposer(undefined, action, action === followUpBehavior ? undefined : "alternate");
   });
@@ -3306,6 +3322,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const promptSuggestion = usePromptSuggestion(environmentId, activeThread, activeThreadRuns);
   const suggestionPreviewRef = useRef<HTMLSpanElement>(null);
+  const editorPlaceholderRef = useRef<HTMLSpanElement>(null);
   // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   // Offered only where the default placeholder would show, so it never hides a pending question.
@@ -3321,18 +3338,47 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !showProviderUnavailable
       ? promptSuggestion
       : null;
-  const collapsedPromptSuggestion =
-    showCollapsedMobilePromptRow &&
+  const sendableSuggestion =
+    phase !== "connecting" &&
+    !canInterrupt &&
     !showResumeAction &&
     !isEditingQueuedMessage &&
     !hasMessageToSend &&
     !composerDraftHasUserContent(composerDraft)
       ? promptSuggestionToAccept(offeredPromptSuggestion, prompt)
       : null;
-  const applyCollapsedPromptSuggestion = () => {
-    const text = promptSuggestionToAccept(collapsedPromptSuggestion, promptRef.current);
-    return text !== null && applyPromptReplacement(0, 0, text, { focusEditorAfterReplace: false });
+  const collapsedPromptSuggestion = showCollapsedMobilePromptRow ? sendableSuggestion : null;
+  const expandedPromptSuggestion = showCollapsedMobilePromptRow ? null : sendableSuggestion;
+  const applySuggestedPrompt = (focusEditorAfterReplace: boolean) => {
+    const text = promptSuggestionToAccept(sendableSuggestion, promptRef.current);
+    if (text === null || composerDraftHasUserContent(getComposerDraft(composerDraftTarget)))
+      return false;
+    return applyPromptReplacement(0, 0, text, { focusEditorAfterReplace });
   };
+  const handleSubmitMessageStable = useStableCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      if (expandedPromptSuggestion !== null) {
+        const preview = editorPlaceholderRef.current;
+        if (!preview || !preview.clientHeight) return;
+        const clipped = !isSuggestionVisible(preview, expandedPromptSuggestion);
+        if (!applySuggestedPrompt(clipped) || clipped) return;
+      }
+      const running = phase === "running" || phase === "connecting";
+      const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+      submitComposer(
+        event,
+        resolveComposerDispatchMode({
+          running,
+          alternateModifier,
+          activeTurnDefault: followUpBehavior,
+          canSteer,
+        }),
+        running && alternateModifier ? "alternate" : undefined,
+        { sentSuggestion: expandedPromptSuggestion !== null },
+      );
+    },
+  );
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>
@@ -5212,7 +5258,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     disabled={isComposerEditorDisabled || composerSendHeld}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => {
-                      if (applyCollapsedPromptSuggestion()) expandMobileComposer();
+                      if (applySuggestedPrompt(false)) expandMobileComposer();
                     }}
                   >
                     <ArrowRightIcon aria-hidden="true" />
@@ -5245,8 +5291,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       if (showResumeAction) return onResume();
                       if (collapsedPromptSuggestion !== null) {
                         const preview = suggestionPreviewRef.current;
-                        const clipped = !preview || preview.scrollHeight > preview.clientHeight;
-                        if (!applyCollapsedPromptSuggestion()) return;
+                        const clipped =
+                          !preview ||
+                          preview.scrollHeight > preview.clientHeight ||
+                          !isSuggestionVisible(preview, collapsedPromptSuggestion);
+                        if (!applySuggestedPrompt(false)) return;
                         if (clipped) return expandMobileComposer();
                       }
                       if (props.resumeCompactionTokens !== null && !props.keepFullHistory)
@@ -5413,6 +5462,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onCitationDraftSave={saveCitationDraftToPromptStable}
                     citationVoiceDraft={citationVoiceDraft}
                     onPaste={onComposerPasteStable}
+                    placeholderTextRef={editorPlaceholderRef}
                     placeholder={
                       isComposerApprovalState
                         ? activePendingApproval?.supportsFeedback
@@ -5437,7 +5487,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           type="button"
                           tabIndex={-1}
                           aria-label={gt`Use suggested prompt`}
-                          className="pointer-events-auto relative ms-2 -top-px inline-flex cursor-pointer rounded pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
+                          className="pointer-events-auto relative ms-2 -top-px inline-flex shrink-0 cursor-pointer rounded pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2 [&:hover_kbd]:text-foreground"
                           onPointerDown={(event) => event.preventDefault()}
                           onClick={() => {
                             const accepted = promptSuggestionToAccept(
@@ -5573,6 +5623,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     isEnvironmentUnavailable={primaryActionEnvironmentUnavailable}
                     isPreparingWorktree={isPreparingWorktree}
                     hasSendableContent={hasMessageToSend || voiceInputActive}
+                    suggestedPrompt={expandedPromptSuggestion}
                     canResume={showResumeAction}
                     preserveComposerFocusOnPointerDown={isMobileViewport}
                     isEditingQueuedMessage={isEditingQueuedMessage}

@@ -234,6 +234,7 @@ export interface ComposerPromptEditorProps {
   disabled: boolean;
   workspaceUnavailable?: boolean;
   placeholder: string;
+  placeholderTextRef?: RefObject<HTMLSpanElement | null>;
   /** Rendered after the placeholder text, such as a key hint. */
   placeholderSuffix?: ReactNode;
   ariaLabel?: string | undefined;
@@ -1369,6 +1370,7 @@ function ComposerPromptEditorTiptapInner(
     disabled,
     workspaceUnavailable = false,
     placeholder,
+    placeholderTextRef,
     ariaLabel,
     suggestionListId,
     activeSuggestionId,
@@ -2723,10 +2725,20 @@ function ComposerPromptEditorTiptapInner(
                 dir="auto"
                 className={cn(
                   "pointer-events-none relative col-start-1 row-start-1 text-start leading-relaxed wrap-break-word text-placeholder",
+                  placeholderSuffix && "flex self-start items-end",
                   placeholderClassName,
                 )}
               >
-                {placeholder}
+                {placeholderSuffix ? (
+                  <span
+                    ref={placeholderTextRef}
+                    className="max-h-52 min-w-0 overflow-clip whitespace-pre-wrap"
+                  >
+                    {placeholder}
+                  </span>
+                ) : (
+                  placeholder
+                )}
                 {placeholderSuffix}
               </div>
             ) : null}

@@ -1045,41 +1045,90 @@ it("copies the Markdown selected in a thread pop-out", async () => {
   expect(clipboardData.getData("text/plain")).toBe(answer);
 });
 
-it("accepts a suggested prompt when clicking the Tab hint", async () => {
-  const viewport = { width: window.innerWidth, height: window.innerHeight };
-  await using _viewport = {
-    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
-  };
-  const thread = threadWithHistory("thread-desktop-suggestion", 1);
-  using _environment = installFakeEnvironment([thread], {
-    settings: { promptSuggestionsEnabled: true },
-  });
-  using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
-    Stream.make({ runId: thread.runs[0]!.id, text: "Run the checks" }).pipe(
-      Stream.concat(Stream.never),
-    ),
-  );
-  await page.viewport(1280, 800);
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
-  );
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
-    router: false,
-  });
-  await page.getByRole("button", { name: "Use suggested prompt" }).click();
-  const editor = page.getByTestId("composer-editor");
-  await expect.element(editor).toHaveFocus();
-  await expect.element(editor).toHaveTextContent("Run the checks");
-});
+it.each(["send", "review clipped", "review offscreen", "edit clipped", "send draft"] as const)(
+  "handles %s with a desktop suggestion",
+  async (action) => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+    };
+    const thread = threadWithHistory(`thread-desktop-suggestion-${action.replace(" ", "-")}`, 1);
+    const suggestion =
+      action === "review clipped" || action === "edit clipped"
+        ? "Run the checks. ".repeat(160).trim()
+        : action === "review offscreen"
+          ? "Review the changes.\nCheck the UI.\nRun tests.\nCheck lint.\nVerify.\nReport.\nStop."
+          : "Run the checks";
+    using _environment = installFakeEnvironment([thread], {
+      settings: { promptSuggestionsEnabled: true },
+    });
+    using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
+      Stream.make({ runId: thread.runs[0]!.id, text: suggestion }).pipe(
+        Stream.concat(Stream.never),
+      ),
+    );
+    await page.viewport(
+      action === "edit clipped" ? 720 : 1280,
+      action === "review offscreen" ? 160 : 800,
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    const editor = page.getByTestId("composer-editor");
+    const hint = page.getByRole("button", { name: "Use suggested prompt" });
+    await expect.element(hint).toBeInTheDocument();
+    using startTurn = vi
+      .spyOn(threadEnvironment.startTurn, "run")
+      .mockReturnValue(Effect.succeed({ sequence: 1 }));
+    if (action === "send draft") {
+      await hint.click();
+      await expect.element(editor).toHaveFocus();
+      await expect.element(editor).toHaveTextContent(suggestion);
+      await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}My own draft");
+    } else if (action === "send") {
+      await userEvent.click(editor);
+      await userEvent.keyboard("{Enter}");
+      expect(startTurn).not.toHaveBeenCalled();
+    } else if (action === "edit clipped") {
+      const preview = page.getByText(suggestion, { exact: true }).element();
+      expect(preview.scrollHeight).toBeGreaterThan(preview.clientHeight);
+      await hint.click();
+      await expect.element(editor).toHaveFocus();
+      await expect.element(editor).toHaveTextContent(suggestion);
+      expect(startTurn).not.toHaveBeenCalled();
+      return;
+    } else if (action === "review offscreen") {
+      const preview = page.getByText(suggestion, { exact: true }).element();
+      expect(preview.scrollHeight).toBe(preview.clientHeight);
+      expect(preview.getBoundingClientRect().top).toBeLessThan(0);
+    }
+    await page.getByRole("button", { name: "Submit message", exact: true }).click();
+    if (action === "review clipped" || action === "review offscreen") {
+      await expect.element(editor).toHaveFocus();
+      expect((editor.element() as HTMLElement).innerText.split("\n").filter(Boolean)).toEqual(
+        suggestion.split("\n"),
+      );
+      expect(startTurn).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1));
+    expect(startTurn.mock.calls[0]?.[1].input.message.text).toBe(
+      action === "send draft" ? "My own draft" : suggestion,
+    );
+  },
+);
 
-it.each(["apply", "send clipped", "send visible"] as const)(
-  "handles %s on the collapsed phone composer",
+it.each(["apply", "send clipped", "send visible", "send expanded"] as const)(
+  "handles %s on the phone composer",
   async (action) => {
     const viewport = { width: window.innerWidth, height: window.innerHeight };
     await using _viewport = {
@@ -1091,7 +1140,7 @@ it.each(["apply", "send clipped", "send visible"] as const)(
       settings: { promptSuggestionsEnabled: true },
     });
     const suggestion =
-      action === "send visible"
+      action === "send visible" || action === "send expanded"
         ? "Check the tests"
         : "Check the touch composer tests and verify the complete suggestion is editable before sending it, including the text beyond the third line.";
     using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
@@ -1135,6 +1184,28 @@ it.each(["apply", "send clipped", "send visible"] as const)(
     using startTurn = vi
       .spyOn(threadEnvironment.startTurn, "run")
       .mockReturnValue(Effect.succeed({ sequence: 1 }));
+    if (action === "send expanded") {
+      await page.getByRole("button", { name: "Expand composer" }).click();
+      const editor = page.getByTestId("composer-editor");
+      await expect.element(editor).toHaveFocus();
+      const visualViewport = window.visualViewport!;
+      const height = vi.spyOn(visualViewport, "height", "get").mockReturnValue(544);
+      try {
+        visualViewport.dispatchEvent(new Event("resize"));
+        await vi.waitFor(() => {
+          expect(document.querySelector('[data-keyboard-shortcut-bar="composer"]')).not.toBeNull();
+          expect(editor.element().getBoundingClientRect().bottom).toBeLessThan(544);
+        });
+        await page.getByRole("button", { name: "Submit message", exact: true }).click();
+        await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1));
+        expect(startTurn.mock.calls[0]?.[1].input.message.text).toBe(suggestion);
+        await expect.element(editor).not.toHaveFocus();
+      } finally {
+        height.mockRestore();
+        visualViewport.dispatchEvent(new Event("resize"));
+      }
+      return;
+    }
     const preview = page
       .getByRole("button", { name: "Expand composer" })
       .element()

@@ -68,6 +68,7 @@ interface ComposerPrimaryActionsProps {
   isEnvironmentUnavailable: boolean;
   isPreparingWorktree: boolean;
   hasSendableContent: boolean;
+  suggestedPrompt?: string | null;
   canResume?: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
   isEditingQueuedMessage?: boolean;
@@ -339,6 +340,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isEnvironmentUnavailable,
   isPreparingWorktree,
   hasSendableContent,
+  suggestedPrompt = null,
   canResume = false,
   preserveComposerFocusOnPointerDown = false,
   isEditingQueuedMessage = false,
@@ -532,7 +534,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const isBusyOrHeld = isSendBusy || isSendHeld;
   const sendButton = (
     <button
-      type={showResume ? "button" : "submit"}
+      type={showResume || suggestedPrompt !== null ? "button" : "submit"}
       className={cn(
         "relative isolate flex h-9 w-9 items-center justify-center overflow-hidden rounded-full shadow-xs transition-all duration-150 enabled:cursor-pointer enabled:inset-shadow-control-highlight hover:scale-105 active:inset-shadow-control-pressed active:shadow-none disabled:pointer-events-none disabled:shadow-none disabled:hover:scale-100 sm:h-8 sm:w-8 [&_svg]:pointer-events-none",
         stageBackdropVariant
@@ -552,9 +554,10 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         isBusyOrHeld ||
         isSendDisabled ||
         isEnvironmentUnavailable ||
-        (!hasSendableContent && !showResume)
+        (!hasSendableContent && !showResume && suggestedPrompt === null)
       }
       aria-label={submitStatus ?? submitLabel}
+      aria-description={suggestedPrompt ?? undefined}
       aria-busy={isBusyOrHeld || undefined}
     >
       {stageBackdropVariant ? (

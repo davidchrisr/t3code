@@ -12,7 +12,8 @@ Use the composer to send prompts, attach files, reference threads or pull reques
 The composer renders Markdown live as you type and reveals raw markers when your cursor enters styled text. The agent receives the exact Markdown you typed.
 
 - Disable live styling, list continuation and nesting, and wrapping of selected text in **Settings → Chat → Rich text composer**.
-- Standard Markdown triggers (`- `, `1. `, `- [ ] `, `> `, `# `, and `---`) create lists, quotes, headings, and rules.
+- Type a space after `-`, `1.`, `- [ ]`, `>`, or `#` to format a list, quote,
+  or heading. Type `---` to insert a horizontal rule.
 - Type three backticks on an empty line outside a list or quote to open a code block immediately. Choose the language in the block header. You can also type `~~~ts` and press Enter to start a TypeScript block.
 - In lists/quotes, `Shift+Enter` continues (or exits on an empty line), and `Tab` / `Shift+Tab` indents or outdents.
 - In code blocks, `Enter` keeps indentation, `Tab` / `Shift+Tab` indents selected lines, and closing ` ``` ` + Enter (or two blank lines) exits the block.
@@ -97,11 +98,11 @@ On web and desktop, press `ArrowUp` in an empty composer to recall earlier promp
 
 After a turn completes, the empty composer shows a predicted next message (tab complete) for providers that support it. It is on by default. Turn it off in **Settings → Threads → Suggest next prompt** (web and desktop). Each environment keeps its own setting.
 
-- Press `Tab` or `Right Arrow` to accept the suggestion. Typing hides it. Clear
+- Select **Send** to send a suggestion directly. If the preview cuts off any
+  text, **Send** opens the full draft for review first.
+- To edit the suggestion, press `Tab` or `Right Arrow`, click the Tab hint,
+  or tap the right arrow on mobile web. Typing hides the suggestion. Clear
   your draft to see it again.
-- On mobile web, tap the right arrow to edit the suggestion or tap **Send** to
-  send it directly. If the preview cuts off any text, **Send** opens the full
-  draft for review first.
 - The server saves the latest suggestion for up to 256 threads. Reopening a thread after a restart can show the same suggestion without another model request.
 - Each suggestion uses one cached request against your plan's usage. Predictions never run tools.
 - Open threads may need a restart to pick up a change to the setting. Codex needs CLI version 0.165+ (update in **Settings → Providers**).
