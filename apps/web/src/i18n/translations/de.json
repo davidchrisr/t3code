@@ -23775,5 +23775,10 @@
   "1d39176684bf17b3": "Die Skill-Anweisungen konnten nicht eingefügt werden. Wähle eine vollständige, lesbare lokale Skill-Datei.",
   "c626556267b04869": "Das Diktat wurde nicht gesendet. Sichere oder entferne die Schlüssel im ursprünglichen Entwurf und sende ihn erneut.",
   "215ec8bfe5df602c": "Die Skill-Anweisungen werden noch in diese Nachricht eingefügt.",
-  "3f03e263cdc77407": "Sende erneut, sobald sie im Entwurf erscheinen."
+  "3f03e263cdc77407": "Sende erneut, sobald sie im Entwurf erscheinen.",
+  "6b3710c78195e8f1": "Sprachgespräch beenden",
+  "077f9ec884e17e9e": "Mikrofon einschalten",
+  "7777229329a92acb": "Mikrofon stummschalten",
+  "f9e2186b2d379f76": "Sprachgespräch starten",
+  "ae04f533ea034194": "Dieser Prompt konnte nicht kopiert werden"
 }

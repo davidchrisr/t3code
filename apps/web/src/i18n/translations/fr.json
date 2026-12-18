@@ -23812,5 +23812,10 @@
   "1d39176684bf17b3": "Impossible d'insérer les instructions de la compétence. Choisissez un fichier de compétence local complet et lisible.",
   "c626556267b04869": "La dictée n’a pas été envoyée. Sécurisez ou retirez les clés du brouillon d’origine, puis renvoyez-le.",
   "215ec8bfe5df602c": "Insertion des instructions de la compétence dans ce message en cours.",
-  "3f03e263cdc77407": "Renvoyez quand elles apparaissent dans le brouillon."
+  "3f03e263cdc77407": "Renvoyez quand elles apparaissent dans le brouillon.",
+  "6b3710c78195e8f1": "Terminer la conversation vocale",
+  "077f9ec884e17e9e": "Réactiver le micro",
+  "7777229329a92acb": "Couper le micro",
+  "f9e2186b2d379f76": "Démarrer une conversation vocale",
+  "ae04f533ea034194": "Impossible de copier ce prompt"
 }

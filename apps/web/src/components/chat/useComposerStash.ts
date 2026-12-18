@@ -648,7 +648,7 @@ export function useComposerStash(input: {
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Could not copy this prompt",
+          title: m(msg("Could not copy this prompt")),
           description: error instanceof Error ? error.message : String(error),
         });
         return;

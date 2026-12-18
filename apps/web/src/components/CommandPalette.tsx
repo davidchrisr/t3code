@@ -1943,7 +1943,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:voice-stop",
-      title: "Stop voice conversation",
+      title: gt`Stop voice conversation`,
       searchTerms: ["voice", "stop", "microphone"],
       icon: <MicIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "voice.toggle",
@@ -1952,7 +1952,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:voice-mute",
-      title: voiceState.muted ? "Unmute microphone" : "Mute microphone",
+      title: voiceState.muted ? gt`Unmute microphone` : gt`Mute microphone`,
       searchTerms: ["voice", "mute", "microphone"],
       icon: <MicIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "voice.toggleMute",
@@ -1963,7 +1963,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:voice-start",
-      title: "Start voice conversation",
+      title: gt`Start voice conversation`,
       searchTerms: ["voice", "talk", "speak", "microphone"],
       icon: <MicIcon className={ITEM_ICON_CLASS} />,
       disabled: voiceAvailability.kind !== "ready",
